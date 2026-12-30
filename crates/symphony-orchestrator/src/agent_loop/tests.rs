@@ -4993,30 +4993,9 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
     );
 }
 
-#[test]
-fn auto_match_skill_budget_scales_dynamically_by_available_context() {
-    use super::context::{auto_match_skill_budget, auto_match_skill_token_cap};
-
-    assert_eq!(auto_match_skill_budget(Some(2_048)), (1, 0, 1));
-    assert_eq!(auto_match_skill_budget(Some(4_096)), (1, 0, 1));
-    assert_eq!(auto_match_skill_budget(Some(8_192)), (1, 1, 1));
-    assert_eq!(auto_match_skill_budget(Some(12_288)), (1, 1, 2));
-    assert_eq!(auto_match_skill_budget(Some(16_384)), (2, 1, 2));
-    assert_eq!(auto_match_skill_budget(Some(32_768)), (2, 2, 3));
-    assert_eq!(auto_match_skill_budget(None), (2, 2, 3));
-    assert_eq!(auto_match_skill_budget(Some(65_536)), (2, 2, 4));
-    assert_eq!(auto_match_skill_budget(Some(131_072)), (3, 2, 4));
-    assert_eq!(auto_match_skill_budget(Some(262_144)), (3, 3, 5));
-    assert_eq!(auto_match_skill_budget(Some(524_288)), (4, 3, 6));
-    assert_eq!(auto_match_skill_budget(Some(1_048_576)), (5, 3, 7));
-
-    assert_eq!(auto_match_skill_token_cap(Some(256)), Some(0));
-    assert_eq!(auto_match_skill_token_cap(Some(4_096)), Some(409));
-    assert_eq!(auto_match_skill_token_cap(None), None);
-}
-
 #[tokio::test]
-async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool_loads() {
+async fn progressive_disclosure_skill_loading_indexes_without_eager_injection_and_loads_on_demand()
+{
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
@@ -5025,29 +5004,60 @@ async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool
     .unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
-        .register_workspace("mm-skill-ws", dir.path().to_str().unwrap(), "main")
+        .register_workspace("prog-skill-ws", dir.path().to_str().unwrap(), "main")
         .unwrap();
     let goal = store
-        .create_goal(Some(ws.id), "Multimodal skills", "debug screenshot", None)
+        .create_goal(Some(ws.id), "Progressive skills", "debug rust panic", None)
         .unwrap();
 
-    struct EchoOnceLlm;
-    impl AgentLlmPort for EchoOnceLlm {
+    struct InspectAndLoadSkillLlm {
+        turn: AtomicUsize,
+        captured_messages: std::sync::Mutex<Vec<AgentChatMessage>>,
+        saw_loaded_skill_body: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for InspectAndLoadSkillLlm {
         fn complete_turn<'a>(
             &'a self,
-            _messages: Vec<AgentChatMessage>,
+            messages: Vec<AgentChatMessage>,
             _openai_tools: Vec<Value>,
         ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            Box::pin(async {
-                Ok(ToolChatCompletionOutput {
-                    content: "done".into(),
-                    tool_calls: vec![],
-                    tokens_generated: 4,
-                    tok_per_sec: 40.0,
-                    model_id: "mock".into(),
-                    ..Default::default()
+            let t = self.turn.fetch_add(1, Ordering::SeqCst);
+            if t == 0 {
+                *self.captured_messages.lock().unwrap() = messages;
+                Box::pin(async {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call-load-skill-1".into(),
+                            name: "load_skill".into(),
+                            arguments: serde_json::json!({ "name": "bug-hunter-debugger" }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
                 })
-            })
+            } else {
+                let saw_body = messages.iter().any(|m| {
+                    m.role == "tool"
+                        && m.content
+                            .as_deref()
+                            .is_some_and(|c| c.contains("# Skill: bug-hunter-debugger"))
+                });
+                self.saw_loaded_skill_body.store(saw_body, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(ToolChatCompletionOutput {
+                        content: "done".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 4,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                })
+            }
         }
     }
 
@@ -5055,7 +5065,7 @@ async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(dir.path()));
     let cfg = AgentLoopConfig {
-        max_turns: Some(2),
+        max_turns: Some(4),
         context_length: Some(32_768),
         read_only: false,
         goal_id: goal.id,
@@ -5071,191 +5081,22 @@ async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool
         approval_timeout_secs: None,
     };
 
-    // 1. Multimodal user turn with empty initial_user_prompt still auto-matches from ContentPart::Text.
-    let mm_msg =
-        AgentChatMessage::user_with_content(symphony_inference::MessageContent::Parts(vec![
-            symphony_inference::ContentPart::Text {
-                text: "debug this rust panic shown in the screenshot".into(),
-            },
-        ]));
-    let mut events_turn1 = Vec::new();
-    let res1 = run_agent_loop(
-        &cfg,
-        "Base prompt.",
-        "",
-        vec![mm_msg],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &EchoOnceLlm,
-            tool_registry: &reg,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: None,
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |ev| {
-            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
-                events_turn1.push(skill_name);
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        events_turn1.iter().any(|s| s == "bug-hunter-debugger"),
-        "multimodal prompt should auto-match bug-hunter-debugger: {events_turn1:?}"
-    );
-    assert!(
-        events_turn1.iter().any(|s| s == "rust-systems-engineer"),
-        "multimodal prompt should auto-match rust-systems-engineer: {events_turn1:?}"
-    );
-
-    // 2. Turn 2 replaying the Turn 1 transcript must NOT re-emit duplicate SkillLoaded events.
-    let mut events_turn2 = Vec::new();
-    let _res2 = run_agent_loop(
-        &cfg,
-        "Base prompt.",
-        "debug another rust crash",
-        res1.transcript,
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &EchoOnceLlm,
-            tool_registry: &reg,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: None,
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |ev| {
-            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
-                events_turn2.push(skill_name);
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        events_turn2.is_empty(),
-        "already-injected skills must not re-emit SkillLoaded on Turn 2: {events_turn2:?}"
-    );
-
-    // 3. Skill previously loaded via load_skill tool output is also skipped by dedupe.
-    let tool_history = vec![
-        AgentChatMessage::user("first turn"),
-        AgentChatMessage::tool_result(
-            "call-1",
-            "# Skill: bug-hunter-debugger\nDebugger\n\nSteps...",
-        ),
-    ];
-    let mut events_turn3 = Vec::new();
-    let _res3 = run_agent_loop(
-        &cfg,
-        "Base prompt.",
-        "investigate this crash regression",
-        tool_history,
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &EchoOnceLlm,
-            tool_registry: &reg,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: None,
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |ev| {
-            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
-                events_turn3.push(skill_name);
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        !events_turn3.iter().any(|s| s == "bug-hunter-debugger"),
-        "skill loaded via load_skill tool must not be re-injected: {events_turn3:?}"
-    );
-}
-
-#[tokio::test]
-async fn already_loaded_skill_does_not_consume_auto_match_budget_on_followup_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("budget-dedupe", dir.path().to_str().unwrap(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(Some(ws.id), "Budget dedupe", "debug and refactor", None)
-        .unwrap();
-
-    struct EchoOnceLlm;
-    impl AgentLlmPort for EchoOnceLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            _messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<serde_json::Value>,
-        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
-            Box::pin(async move {
-                Ok(ToolChatCompletionOutput {
-                    content: "ok".into(),
-                    tool_calls: vec![],
-                    tokens_generated: 2,
-                    tok_per_sec: 40.0,
-                    model_id: "mock".into(),
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let reg = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(dir.path()));
-    // Small context window puts auto_match_skill_budget in the <= 4K tier (max_workflow=1, max_total=1).
-    let cfg = AgentLoopConfig {
-        max_turns: Some(2),
-        context_length: Some(4_096),
-        read_only: false,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws,
-        worktree_path: dir.path().to_str().unwrap().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        allow_git_push: false,
-        model_tier: None,
-        background_tool_grace_ms: None,
-        trust_profile_override: None,
-        approval_timeout_secs: None,
+    let llm = InspectAndLoadSkillLlm {
+        turn: AtomicUsize::new(0),
+        captured_messages: std::sync::Mutex::new(Vec::new()),
+        saw_loaded_skill_body: std::sync::atomic::AtomicBool::new(false),
     };
-
-    // Turn 1 already delivered `bug-hunter-debugger` via `<turn_context>`.
-    let debugger_doc = catalog.get("bug-hunter-debugger").unwrap();
-    let turn1_history = vec![
-        AgentChatMessage::user(format!(
-            "<turn_context>\n### Active Skill: `bug-hunter-debugger`\n{}\n</turn_context>\n\nfix this bug",
-            debugger_doc.instructions
-        )),
-        AgentChatMessage::assistant("Fixed the bug."),
-    ];
-
-    // Turn 2 matches `bug-hunter-debugger` with a higher score than `safe-refactor`,
-    // but since `bug-hunter-debugger` is already in history, `safe-refactor` must get the single slot.
-    let mut loaded_from_turn_ctx = Vec::new();
-    let _ = run_agent_loop(
+    let mut loaded_events = Vec::new();
+    let mut snapshot = None;
+    let res = run_agent_loop(
         &cfg,
         "Base prompt.",
-        "now refactor this bug crash panic regression cleanly",
-        turn1_history,
+        "fix this rust clippy panic bug and refactor",
+        vec![],
         AgentLoopContext {
             store: &store,
             exec_port: &exec_port,
-            llm_port: &EchoOnceLlm,
+            llm_port: &llm,
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
@@ -5263,59 +5104,45 @@ async fn already_loaded_skill_does_not_consume_auto_match_budget_on_followup_tur
             approval_waiter: None,
             cancel_token: None,
         },
-        |ev| {
-            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
-                loaded_from_turn_ctx.push(skill_name);
-            }
+        |ev| match ev {
+            AgentLoopEvent::SkillLoaded { skill_name, .. } => loaded_events.push(skill_name),
+            AgentLoopEvent::SessionContextLoaded { snapshot: snap } => snapshot = Some(snap),
+            _ => {}
         },
     )
     .await
     .unwrap();
-    assert_eq!(
-        loaded_from_turn_ctx,
-        vec!["safe-refactor".to_string()],
-        "already-injected bug-hunter-debugger must not crowd out safe-refactor"
-    );
 
-    // Same guarantee when `bug-hunter-debugger` was loaded via `load_skill` tool output.
-    let tool_history = vec![
-        AgentChatMessage::user("first turn"),
-        AgentChatMessage::tool_result(
-            "call-1",
-            "# Skill: bug-hunter-debugger\nDebugger\n\nSteps...",
-        ),
-        AgentChatMessage::assistant("Done."),
-    ];
-    let mut loaded_from_tool = Vec::new();
-    let _ = run_agent_loop(
-        &cfg,
-        "Base prompt.",
-        "now refactor this bug crash panic regression cleanly",
-        tool_history,
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &EchoOnceLlm,
-            tool_registry: &reg,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: None,
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |ev| {
-            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
-                loaded_from_tool.push(skill_name);
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        loaded_from_tool,
-        vec!["safe-refactor".to_string()],
-        "tool-loaded bug-hunter-debugger must not crowd out safe-refactor"
+    let captured = llm.captured_messages.lock().unwrap();
+    let system_prompt = captured[0].content.as_deref().unwrap_or("");
+    assert!(
+        system_prompt.contains("Available Skills (call `load_skill`"),
+        "system prompt should include the progressive-disclosure skill index"
     );
+    assert!(system_prompt.contains("bug-hunter-debugger"));
+    assert!(system_prompt.contains("rust-systems-engineer"));
+    for msg in captured.iter() {
+        let body = msg.content.as_deref().unwrap_or("");
+        assert!(
+            !body.contains("### Active Skill:"),
+            "skills must not be eagerly injected into turn context: {body}"
+        );
+    }
+    let snap = snapshot.expect("expected SessionContextLoaded snapshot");
+    assert!(
+        snap.skills.iter().all(|s| !s.auto_loaded),
+        "no skills should be marked auto_loaded under pure progressive disclosure"
+    );
+    assert!(
+        llm.saw_loaded_skill_body.load(Ordering::SeqCst),
+        "explicit load_skill tool call must deliver full skill instructions"
+    );
+    assert_eq!(
+        loaded_events,
+        vec!["bug-hunter-debugger".to_string()],
+        "SkillLoaded should fire only for explicit load_skill calls"
+    );
+    assert_eq!(res.loaded_skills, vec!["bug-hunter-debugger".to_string()]);
 }
 
 #[tokio::test]
@@ -5423,7 +5250,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
         snap1.skills
     );
 
-    // 2. Prompt that auto-matches a skill: still no index in system prompt, but auto-loaded skill appears in snapshot.
+    // 2. Prompt with skill keywords: still no index and no auto-loaded skills in snapshot when load_skill is disabled.
     let llm2 = CaptureSystemLlm {
         system_prompt: std::sync::Mutex::new(String::new()),
     };
@@ -5462,9 +5289,11 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
         "skill index must stay omitted when load_skill is disabled"
     );
     let snap2 = snapshot2.expect("expected SessionContextLoaded snapshot");
-    assert_eq!(snap2.skills.len(), 1);
-    assert_eq!(snap2.skills[0].name, "safe-refactor");
-    assert!(snap2.skills[0].auto_loaded);
+    assert!(
+        snap2.skills.is_empty(),
+        "snapshot skills must stay empty when load_skill is disabled: {:?}",
+        snap2.skills
+    );
 }
 
 #[tokio::test]
@@ -7857,11 +7686,11 @@ Follow the workspace security audit checklist.
         .iter()
         .find(|s| s.name == "custom-audit")
         .expect("custom-audit skill should be included in snapshot");
-    assert!(custom_skill.auto_loaded);
+    assert!(!custom_skill.auto_loaded);
     assert_eq!(custom_skill.scope, "workspace");
     assert!(
         snap1.skills.len() > 1,
-        "snapshot should include indexed non-auto-loaded skills too"
+        "snapshot should include indexed skills too"
     );
 
     // Turn 2: Same Plan mode and unchanged capabilities -> must NOT re-emit

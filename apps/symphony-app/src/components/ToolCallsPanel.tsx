@@ -382,7 +382,8 @@ function SessionContextDetails({
           </span>
           {hasOnDemandSkills && (
             <span className="text-[0.6875rem] text-zinc-500">
-              others via <code className="font-mono text-zinc-400">load_skill</code>
+              {autoCount > 0 ? "others via " : "on demand via "}
+              <code className="font-mono text-zinc-400">load_skill</code>
             </span>
           )}
         </div>

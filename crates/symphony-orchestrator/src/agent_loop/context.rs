@@ -1,9 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::Value;
 use symphony_core::domain::{GoalQuestionInput, QuestionOption};
 use symphony_inference::AgentChatMessage;
-use symphony_skills::SkillCatalog;
 
 #[derive(Debug, Clone)]
 pub(super) struct ToolCallMeta {
@@ -936,105 +935,15 @@ fn parse_turn_context_block(body: &str) -> Vec<String> {
     sections
 }
 
-/// Dynamically scales the auto-matched skill budget `(max_workflow, max_stack, max_total)`
-/// based on remaining available context window headroom (`context_length - used_tokens`).
-/// When `available_tokens` is `None` (unknown context window), defaults to the `<= 32K` tier.
-pub(super) fn auto_match_skill_budget(available_tokens: Option<usize>) -> (usize, usize, usize) {
-    let Some(avail) = available_tokens else {
-        return (2, 2, 3);
-    };
-    match avail {
-        0..=4_096 => (1, 0, 1),
-        4_097..=8_192 => (1, 1, 1),
-        8_193..=12_288 => (1, 1, 2),
-        12_289..=16_384 => (2, 1, 2),
-        16_385..=32_768 => (2, 2, 3),
-        32_769..=65_536 => (2, 2, 4),
-        65_537..=131_072 => (3, 2, 4),
-        131_073..=262_144 => (3, 3, 5),
-        262_145..=524_288 => (4, 3, 6),
-        _ => (5, 3, 7),
-    }
-}
-
-/// Returns the maximum estimated tokens allowed for eagerly auto-injected skills on a single turn
-/// given remaining context headroom, preventing oversized custom `SKILL.md` playbooks from
-/// crowding out small windows while keeping normal playbooks eligible even in the `<= 4K` tier.
-pub(super) fn auto_match_skill_token_cap(available_tokens: Option<usize>) -> Option<usize> {
-    let avail = available_tokens?;
-    if avail < 512 {
-        return Some(0);
-    }
-    Some((avail / 10).max(400).min(avail / 2))
-}
-
-/// Extracts text from `initial_user_prompt`, falling back to `ContentPart::Text` segments of a
-/// trailing multimodal user message in `messages` (when attachments caused `initial_user_prompt`
-/// to be passed empty).
-pub(super) fn effective_prompt_text_for_skill_match(
-    initial_user_prompt: &str,
-    messages: &[AgentChatMessage],
-) -> String {
-    if !initial_user_prompt.trim().is_empty() {
-        return initial_user_prompt.to_string();
-    }
-    if let Some(last) = messages.last().filter(|m| m.role == "user") {
-        if let Some(parts) = &last.content_parts {
-            let joined: Vec<&str> = parts
-                .iter()
-                .filter_map(|p| match p {
-                    symphony_inference::ContentPart::Text { text } if !text.trim().is_empty() => {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
-            if !joined.is_empty() {
-                return joined.join("\n");
-            }
-        }
-        if let Some(text) = last.content.as_deref().filter(|s| !s.trim().is_empty()) {
-            return text.to_string();
-        }
-    }
-    String::new()
-}
-
-pub(super) fn format_active_skill_section(name: &str, instructions: &str) -> String {
-    format!("### Active Skill: `{name}`\n{instructions}")
-}
-
-fn active_skill_name_from_section(section: &str) -> Option<&str> {
-    let first_line = section.trim().lines().next()?.trim();
-    let rest = first_line.strip_prefix("### Active Skill:")?.trim();
-    let name = rest.strip_prefix('`')?.strip_suffix('`')?.trim();
-    (!name.is_empty()).then_some(name)
-}
-
-fn loaded_skill_name_from_tool_output(content: &str) -> Option<&str> {
-    let first_line = content.trim_start().lines().next()?.trim();
-    let name = first_line.strip_prefix("# Skill:")?.trim();
-    (!name.is_empty()).then_some(name)
-}
-
-fn collect_turn_context_history(
-    history_messages: &[AgentChatMessage],
-) -> (HashMap<String, String>, HashSet<String>) {
+fn collect_turn_context_history(history_messages: &[AgentChatMessage]) -> HashMap<String, String> {
     let mut latest_by_key: HashMap<String, String> = HashMap::new();
-    let mut tool_loaded_skills: HashSet<String> = HashSet::new();
     for msg in history_messages {
-        let Some(content) = msg.content.as_deref() else {
-            continue;
-        };
-        if msg.role == "tool" {
-            if let Some(name) = loaded_skill_name_from_tool_output(content) {
-                tool_loaded_skills.insert(name.to_string());
-            }
-            continue;
-        }
         if msg.role != "user" {
             continue;
         }
+        let Some(content) = msg.content.as_deref() else {
+            continue;
+        };
         let mut cursor = content;
         while let Some(start) = cursor.find("<turn_context>") {
             let after_open = &cursor[start + "<turn_context>".len()..];
@@ -1049,37 +958,12 @@ fn collect_turn_context_history(
             cursor = &after_open[end + "</turn_context>".len()..];
         }
     }
-    (latest_by_key, tool_loaded_skills)
-}
-
-/// Returns skill names already present in `history_messages` (either via a `load_skill` tool
-/// output or an unchanged `<turn_context>` `### Active Skill: \`<name>\`` section) so
-/// `auto_match_with_budget_excluding` does not spend per-turn slot or token budget on them.
-pub(super) fn already_loaded_skill_names(
-    history_messages: &[AgentChatMessage],
-    skill_catalog: &SkillCatalog,
-) -> Vec<String> {
-    if history_messages.is_empty() {
-        return Vec::new();
-    }
-    let (latest_by_key, mut loaded) = collect_turn_context_history(history_messages);
-    for (key, body) in &latest_by_key {
-        if let Some(skill_name) = active_skill_name_from_section(key) {
-            if let Some(doc) = skill_catalog.get(skill_name) {
-                let expected = format_active_skill_section(&doc.name, &doc.instructions);
-                if body.trim() == expected.trim() {
-                    loaded.insert(doc.name.clone());
-                }
-            }
-        }
-    }
-    loaded.into_iter().collect()
+    latest_by_key
 }
 
 /// Drops `<turn_context>` sections whose exact text already matches the most recent injection
-/// for that section kind in `history_messages`, or whose `### Active Skill: \`<name>\`` was
-/// already delivered via a `load_skill` tool result in `history_messages`, avoiding redundant
-/// re-injection across turns while preserving the prior KV-cache prefix byte-for-byte.
+/// for that section kind in `history_messages`, avoiding redundant re-injection across turns
+/// while preserving the prior KV-cache prefix byte-for-byte.
 pub(super) fn dedupe_turn_context_sections(
     history_messages: &[AgentChatMessage],
     sections: Vec<String>,
@@ -1088,9 +972,8 @@ pub(super) fn dedupe_turn_context_sections(
         return sections;
     }
 
-    let (mut latest_by_key, tool_loaded_skills) = collect_turn_context_history(history_messages);
-
-    if latest_by_key.is_empty() && tool_loaded_skills.is_empty() {
+    let mut latest_by_key = collect_turn_context_history(history_messages);
+    if latest_by_key.is_empty() {
         return sections;
     }
 
@@ -1099,11 +982,6 @@ pub(super) fn dedupe_turn_context_sections(
         let trimmed = sec.trim();
         if trimmed.is_empty() {
             continue;
-        }
-        if let Some(skill_name) = active_skill_name_from_section(trimmed) {
-            if tool_loaded_skills.contains(skill_name) {
-                continue;
-            }
         }
         let key = turn_context_section_key(trimmed);
         if latest_by_key.get(&key).map(String::as_str) == Some(trimmed) {

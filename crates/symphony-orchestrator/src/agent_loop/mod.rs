@@ -42,16 +42,14 @@ use compaction::{
     nudge_threshold_tokens, CompactionTrigger, ContextUsageTracker,
 };
 pub use context::strip_think_blocks;
-use context::{
-    already_loaded_skill_names, auto_match_skill_budget, auto_match_skill_token_cap,
-    dedupe_turn_context_sections, effective_prompt_text_for_skill_match, estimate_text_tokens,
-    extract_markdown_questions, format_active_skill_section, push_user_notice,
-    split_think_for_history, strip_think_blocks_for_history,
-};
 pub(crate) use context::{
     clip_chars_at_line_boundary, estimate_messages_tokens, normalize_rel_path,
     parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
     suggested_read_chunk_lines_for_ctx,
+};
+use context::{
+    dedupe_turn_context_sections, extract_markdown_questions, push_user_notice,
+    split_think_for_history, strip_think_blocks_for_history,
 };
 use tool_dispatch::{
     await_with_subagent_progress, build_static_orchestration_guidance, dispatch_single_tool,
@@ -485,7 +483,7 @@ pub struct AgentLoopContext<'a> {
 
 /// Executes a bounded multi-turn **Think → Tool Call → Observe → Repeat** agent loop.
 ///
-/// - Injects progressive-disclosure `SKILL.md` index + auto-matched skills + workspace memories.
+/// - Injects progressive-disclosure `SKILL.md` index (on-demand via `load_skill`) + workspace memories.
 /// - Dispatches `load_skill`, `memories`, `memory`, `mcp__*`, and built-in `symphony-exec` tools.
 /// - Optionally wires a [`SubagentDelegationPort`] and [`CancellationToken`] via [`AgentLoopContext`].
 /// - Persists every tool invocation in SQLite (`tool_invocations`) and emits `AgentLoopEvent`s for live UI traces.
@@ -515,9 +513,9 @@ where
     let cancel_token = cancel_token.unwrap_or_default();
 
     // Keep `messages[0]` strictly cache-stable across user turns: static skill index and
-    // static tool/background/orchestration rules. Volatile per-turn context (auto-matched
-    // skills and workspace memory paths) is attached transiently to the current tail user
-    // turn (`<turn_context>`) so the prompt prefix stays byte-identical.
+    // static tool/background/orchestration rules. Volatile per-turn context (workspace
+    // memory paths) is attached transiently to the current tail user turn (`<turn_context>`)
+    // so the prompt prefix stays byte-identical.
     let mut enriched_system = base_system_prompt.to_string();
 
     let (mut permission_policy, mut approved_once_calls) =
@@ -665,50 +663,6 @@ where
         }
     }
 
-    // Dynamically scale auto-matched skill budget based on remaining available context headroom
-    // (after system prompt, fixed tool schemas, normalized history, and current user text).
-    let match_prompt_text = effective_prompt_text_for_skill_match(initial_user_prompt, &messages);
-    let available_tokens = config.context_length.filter(|&c| c > 0).map(|ctx_len| {
-        let used = estimate_messages_tokens(&messages, &openai_tools)
-            + estimate_text_tokens(initial_user_prompt);
-        (ctx_len as usize).saturating_sub(used)
-    });
-    let (max_workflow, max_stack, max_total) = auto_match_skill_budget(available_tokens);
-    let skill_token_cap = auto_match_skill_token_cap(available_tokens);
-
-    let already_loaded_skills = already_loaded_skill_names(&messages, skill_catalog);
-    let excluded_skill_names: Vec<&str> =
-        already_loaded_skills.iter().map(String::as_str).collect();
-    let candidate_auto_skills = skill_catalog.auto_match_with_budget_excluding(
-        &match_prompt_text,
-        max_workflow,
-        max_stack,
-        max_total,
-        config.model_tier,
-        &excluded_skill_names,
-    );
-    let mut candidate_skill_sections: Vec<(String, String, String)> = Vec::new();
-    let mut injected_skill_tokens = 0usize;
-    for sk in &candidate_auto_skills {
-        let section = format_active_skill_section(&sk.name, &sk.instructions);
-        let section_tokens = estimate_text_tokens(&section);
-        if let Some(cap) = skill_token_cap {
-            if cap == 0 || injected_skill_tokens.saturating_add(section_tokens) > cap {
-                continue;
-            }
-        }
-        injected_skill_tokens = injected_skill_tokens.saturating_add(section_tokens);
-        candidate_skill_sections.push((
-            sk.name.clone(),
-            format!("{:?}", sk.scope).to_lowercase(),
-            section,
-        ));
-    }
-
-    for (_, _, section) in &candidate_skill_sections {
-        turn_context_sections.push(section.clone());
-    }
-
     if has_memory || has_memories {
         if let Ok(mut memories) = store.list_workspace_memories(config.workspace.id, None) {
             if !memories.is_empty() {
@@ -752,22 +706,8 @@ where
     }
 
     let turn_context_sections = dedupe_turn_context_sections(&messages, turn_context_sections);
-    let mut turn_auto_loaded_skills: Vec<(String, String)> = Vec::new();
-    for (skill_name, scope, section) in candidate_skill_sections {
-        if turn_context_sections
-            .iter()
-            .any(|kept| kept.trim() == section.trim())
-        {
-            loaded_skills.push(skill_name.clone());
-            turn_auto_loaded_skills.push((skill_name, scope));
-        }
-    }
 
     if config.task_id.is_none() {
-        let auto_loaded_set: HashSet<&str> = turn_auto_loaded_skills
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
         let snapshot_tools: Vec<SessionContextTool> = role_tools
             .iter()
             .map(|t| {
@@ -788,26 +728,15 @@ where
         if has_load_skill {
             for s in skill_catalog.indexed_skills_for_tier_excluding(config.model_tier, &[]) {
                 let scope = format!("{:?}", s.scope).to_lowercase();
-                let auto_loaded = auto_loaded_set.contains(s.name.as_str());
                 skill_map.insert(
                     s.name.clone(),
                     SessionContextSkill {
                         name: s.name.clone(),
                         scope,
-                        auto_loaded,
+                        auto_loaded: false,
                     },
                 );
             }
-        }
-        for (skill_name, scope) in &turn_auto_loaded_skills {
-            skill_map
-                .entry(skill_name.clone())
-                .and_modify(|entry| entry.auto_loaded = true)
-                .or_insert_with(|| SessionContextSkill {
-                    name: skill_name.clone(),
-                    scope: scope.clone(),
-                    auto_loaded: true,
-                });
         }
 
         let snapshot = SessionContextSnapshot {
@@ -835,21 +764,12 @@ where
         };
 
         if should_emit_snapshot {
-            let auto_count = snapshot.skills.iter().filter(|s| s.auto_loaded).count();
             let mode_label = if config.read_only { "Plan" } else { "Agent" };
-            let preview = if auto_count > 0 {
-                format!(
-                    "{mode_label} mode: {} tools, {} skills ({auto_count} auto-loaded)",
-                    snapshot.tools.len(),
-                    snapshot.skills.len()
-                )
-            } else {
-                format!(
-                    "{mode_label} mode: {} tools, {} skills",
-                    snapshot.tools.len(),
-                    snapshot.skills.len()
-                )
-            };
+            let preview = format!(
+                "{mode_label} mode: {} tools, {} skills",
+                snapshot.tools.len(),
+                snapshot.skills.len()
+            );
             if let Ok(args_json) = serde_json::to_string(&snapshot) {
                 let _ = store.record_tool_invocation(
                     config.goal_id,
@@ -865,9 +785,6 @@ where
         }
     }
 
-    for (skill_name, scope) in turn_auto_loaded_skills {
-        on_event(AgentLoopEvent::SkillLoaded { skill_name, scope });
-    }
     let turn_context_block = if turn_context_sections.is_empty() {
         None
     } else {
