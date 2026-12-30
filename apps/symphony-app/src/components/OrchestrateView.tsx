@@ -3120,7 +3120,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           {MODE_OPTIONS.map((opt) => {
                             const description =
                               isAndroidWorkspaceActive && opt.id === "agent"
-                                ? "Edit folder files (no shell, git, or MCP)"
+                                ? "Edit folder files (no MCP)"
                                 : opt.description;
                             return (
                               <button
@@ -3482,7 +3482,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             onClick={() => onSetComposeMode(m.id)}
                             title={
                               isAndroidWorkspaceActive && m.id === "agent"
-                                ? "Edit folder files (no shell, git, or MCP)"
+                                ? "Edit folder files (no MCP)"
                                 : m.description
                             }
                             className={`min-h-9 px-3 py-1 rounded-full text-xs transition ${
@@ -3539,7 +3539,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
                   {isAndroidWorkspaceActive && projects.length > 0 && (
                     <p className="text-[0.6875rem] text-zinc-500">
-                      Android folders allow file edits in Agent mode (no shell, git, or MCP).
+                      Android folders allow file edits in Agent mode (no MCP).
                     </p>
                   )}
 

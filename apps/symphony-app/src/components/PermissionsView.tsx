@@ -84,16 +84,11 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Strict",
     tag: "Default",
     tagline:
-      "Ask before deletes, web, MCP, and non-build shell commands. External git is always blocked.",
+      "Ask before deletes, web, and MCP tools. External git is always blocked.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "ask" },
       { domain: "External git (CLI & tools)", decision: "deny" },
-      { domain: "Build & test shell", decision: "allow" },
-      {
-        domain: "Dev shell (mkdir, cp, mv, rm, install)",
-        decision: "ask",
-      },
       { domain: "Web search", decision: "ask" },
       { domain: "Web fetch & MCP tools", decision: "ask" },
     ],
@@ -103,16 +98,11 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Standard Dev",
     tag: "Low friction",
     tagline:
-      "Auto-allows workspace refactoring, web search, and local dev commands. External git stays blocked.",
+      "Auto-allows workspace refactoring and web search. External git stays blocked.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "allow" },
       { domain: "External git (CLI & tools)", decision: "deny" },
-      { domain: "Build & test shell", decision: "allow" },
-      {
-        domain: "Dev shell (mkdir, cp, mv, rm, install)",
-        decision: "allow",
-      },
       { domain: "Web search", decision: "allow" },
       { domain: "Web fetch & MCP tools", decision: "ask" },
     ],
@@ -122,16 +112,11 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Trusted",
     tag: "High autonomy",
     tagline:
-      "Auto-allows workspace files, local shell, web, and MCP. External git and hard-safety blocks still apply.",
+      "Auto-allows workspace files, web, and MCP. External git and hard-safety blocks still apply.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "allow" },
       { domain: "External git (CLI & tools)", decision: "deny" },
-      { domain: "Build & test shell", decision: "allow" },
-      {
-        domain: "Dev shell (mkdir, cp, mv, rm, install)",
-        decision: "allow",
-      },
       { domain: "Web search", decision: "allow" },
       { domain: "Web fetch & MCP tools", decision: "allow" },
     ],

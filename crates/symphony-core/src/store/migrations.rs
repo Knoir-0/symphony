@@ -526,6 +526,100 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS conversation_memories;",
     )?;
     drop_column_if_exists(conn, "tasks", "role")?;
+    purge_legacy_shell_permissions(conn)?;
+
+    Ok(())
+}
+
+fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![table],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(exists.is_some())
+}
+
+fn is_legacy_shell_matcher_json(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(|s| s == "shell"))
+        .unwrap_or(false)
+}
+
+/// Removes legacy `"kind": "shell"` permission rules and clears/denies legacy shell
+/// approval metadata on pre-existing databases so strict `PermissionMatcher` deserialization
+/// never fails after `run_shell` removal.
+fn purge_legacy_shell_permissions(conn: &Connection) -> Result<()> {
+    if table_exists(conn, "permission_rules")? {
+        let legacy_ids: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT id, matcher_json FROM permission_rules")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let (id, matcher_json) = row?;
+                if is_legacy_shell_matcher_json(&matcher_json) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        for id in legacy_ids {
+            conn.execute("DELETE FROM permission_rules WHERE id = ?1", params![id])?;
+        }
+    }
+
+    if table_exists(conn, "permission_approvals")? {
+        let approvals: Vec<(String, String, String, Option<String>)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, tool_name, status, suggested_rule_json FROM permission_approvals",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        let now = Utc::now().to_rfc3339();
+        for (id, tool_name, status, suggested_json) in approvals {
+            let clear_suggested = suggested_json
+                .as_deref()
+                .is_some_and(is_legacy_shell_matcher_json);
+            let deny_pending_shell = tool_name == "run_shell" && status == "pending";
+            if clear_suggested && deny_pending_shell {
+                conn.execute(
+                    "UPDATE permission_approvals
+                     SET suggested_rule_json = NULL, status = 'denied', resolved_at = COALESCE(resolved_at, ?1)
+                     WHERE id = ?2",
+                    params![now, id],
+                )?;
+            } else if clear_suggested {
+                conn.execute(
+                    "UPDATE permission_approvals SET suggested_rule_json = NULL WHERE id = ?1",
+                    params![id],
+                )?;
+            } else if deny_pending_shell {
+                conn.execute(
+                    "UPDATE permission_approvals
+                     SET status = 'denied', resolved_at = COALESCE(resolved_at, ?1)
+                     WHERE id = ?2",
+                    params![now, id],
+                )?;
+            }
+        }
+    }
 
     Ok(())
 }
@@ -616,5 +710,78 @@ mod tests {
             tables,
             vec!["change_checkpoint_files", "change_checkpoints"]
         );
+    }
+
+    #[test]
+    fn purges_legacy_shell_permission_rules_and_approvals() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+
+        let now = "2026-12-12T00:00:00Z";
+        conn.execute(
+            "INSERT INTO goals (id, title, prompt, status, created_at, updated_at)
+             VALUES (?1, 'Goal', 'Desc', 'queued', ?2, ?2)",
+            params!["00000000-0000-0000-0000-000000000010", now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO permission_rules (id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at)
+             VALUES (?1, 'global', NULL, ?2, 'allow', 'legacy shell', ?3, ?3)",
+            params![
+                "00000000-0000-0000-0000-000000000001",
+                r#"{"kind":"shell","command_prefix":"cargo test"}"#,
+                now
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO permission_rules (id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at)
+             VALUES (?1, 'global', NULL, ?2, 'allow', 'keep file rule', ?3, ?3)",
+            params![
+                "00000000-0000-0000-0000-000000000002",
+                r#"{"kind":"file","actions":["read"],"glob":"**"}"#,
+                now
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO permission_approvals (id, goal_id, call_id, tool_name, arguments_json, summary, reason, suggested_rule_json, status, created_at)
+             VALUES (?1, ?2, 'call_1', 'run_shell', '{\"command\":\"cargo test\"}', 'Run shell', 'ask', ?3, 'pending', ?4)",
+            params![
+                "00000000-0000-0000-0000-000000000003",
+                "00000000-0000-0000-0000-000000000010",
+                r#"{"kind":"shell","command_prefix":"cargo test"}"#,
+                now
+            ],
+        )
+        .unwrap();
+
+        // Re-running migrations on the pre-existing DB must purge legacy shell rows.
+        run_migrations(&conn).unwrap();
+
+        let remaining_rule_ids: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM permission_rules ORDER BY id")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            remaining_rule_ids,
+            vec!["00000000-0000-0000-0000-000000000002"]
+        );
+
+        let (status, suggested, resolved): (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT status, suggested_rule_json, resolved_at FROM permission_approvals WHERE id = ?1",
+                params!["00000000-0000-0000-0000-000000000003"],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "denied");
+        assert!(suggested.is_none());
+        assert!(resolved.is_some());
     }
 }

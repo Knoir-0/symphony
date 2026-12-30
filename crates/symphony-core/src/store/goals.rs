@@ -1509,12 +1509,13 @@ mod tests {
                 goal.id,
                 &PermissionApprovalInput {
                     call_id: "call_1".into(),
-                    tool_name: "run_shell".into(),
-                    arguments: serde_json::json!({ "command": "cargo test" }),
-                    summary: "Run `cargo test`".into(),
-                    reason: "Shell execution requires approval".into(),
-                    suggested_rule: Some(PermissionMatcher::Shell {
-                        pattern: "cargo test".into(),
+                    tool_name: "web".into(),
+                    arguments: serde_json::json!({ "action": "fetch", "url": "https://docs.rs" }),
+                    summary: "web fetch: https://docs.rs".into(),
+                    reason: "Web fetch requires approval".into(),
+                    suggested_rule: Some(PermissionMatcher::Web {
+                        actions: vec![crate::permissions::WebAction::Fetch],
+                        domain_glob: Some("docs.rs".into()),
                     }),
                 },
             )

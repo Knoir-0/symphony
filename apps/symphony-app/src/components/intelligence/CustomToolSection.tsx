@@ -359,7 +359,6 @@ export function CustomToolCreateView({
             <code className="font-mono text-zinc-300">function run(args, ctx)</code>.
             Available APIs: <code className="font-mono text-zinc-300">ctx.fs</code>,{" "}
             <code className="font-mono text-zinc-300">ctx.fetch</code>,{" "}
-            <code className="font-mono text-zinc-300">ctx.shell</code>,{" "}
             <code className="font-mono text-zinc-300">ctx.log</code>.
           </p>
         </div>

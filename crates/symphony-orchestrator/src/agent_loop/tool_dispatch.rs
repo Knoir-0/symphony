@@ -305,9 +305,6 @@ where
                             && def.permissions.contains(&ToolPermission::Write),
                         allow_network: config.allow_web_tools
                             && def.permissions.contains(&ToolPermission::Network),
-                        allow_execute: !config.read_only
-                            && def.permissions.contains(&ToolPermission::Execute),
-                        code_exec_authorized: !config.read_only,
                     };
                     let workspace_root = if !config.worktree_path.trim().is_empty() {
                         Some(std::path::PathBuf::from(&config.worktree_path))
@@ -455,17 +452,6 @@ pub(super) fn approval_call_signature(canon_name: &str, canon_args: &Value) -> S
 
 pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Value) -> String {
     match canon_name {
-        "run_shell" => {
-            let cmd = canon_args
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let preview = symphony_exec::runner::format_command_preview(
-                cmd,
-                symphony_exec::runner::SUMMARY_COMMAND_PREVIEW_CHARS,
-            );
-            format!("run_shell: {preview}")
-        }
         "file" => {
             let action = canon_args
                 .get("action")
@@ -608,13 +594,6 @@ pub(super) fn evaluate_tool_call(
     canon_args: &Value,
 ) -> PolicyEvaluation {
     match canon_name {
-        "run_shell" => {
-            let cmd = canon_args
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            symphony_exec::evaluate_shell_command(policy, cmd)
-        }
         "file" => {
             let action_str = canon_args
                 .get("action")
@@ -2455,20 +2434,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn summarize_run_shell_for_approval_caps_long_multiline_commands() {
-        let long_cmd = format!("python3 -c '\n{}\n'", "x".repeat(500));
-        let summary =
-            summarize_tool_call_for_approval("run_shell", &json!({ "command": long_cmd }));
-        assert!(summary.starts_with("run_shell: python3 -c "));
-        assert!(!summary.contains('\n'));
-        assert!(summary.ends_with('…'));
-        assert!(
-            summary.chars().count()
-                <= "run_shell: ".len() + symphony_exec::runner::SUMMARY_COMMAND_PREVIEW_CHARS
-        );
-    }
-
-    #[test]
     fn evaluate_tool_call_gates_file_copy_diff_snapshot_revert_and_redirects_git() {
         let plan = PermissionPolicy::from_preset(PolicyPreset::Plan);
         let agent = PermissionPolicy::from_preset(PolicyPreset::Agent);
@@ -2562,13 +2527,8 @@ mod tests {
             PermissionDecision::Deny
         );
 
-        // Hard-denied git in run_shell redirects the agent to `file` diff/snapshot/revert
-        let git_eval = evaluate_tool_call(
-            &agent,
-            false,
-            "run_shell",
-            &json!({"command": "git checkout -- src/lib.rs"}),
-        );
+        // Hard-denied git tool redirects the agent to `file` diff/snapshot/revert
+        let git_eval = evaluate_tool_call(&agent, false, "git", &json!({"action": "status"}));
         assert_eq!(git_eval.decision, PermissionDecision::Deny);
         assert!(
             git_eval.reason.contains("file")

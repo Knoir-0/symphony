@@ -103,10 +103,10 @@ pub(super) fn tool_output_context_char_limit(context_length: Option<u32>) -> Opt
 }
 
 /// Tool-aware capping of a single tool result pushed into LLM `messages` proportionally to the
-/// active model's `context_length` so one huge `read_file` or `run_tests` output cannot instantly
+/// active model's `context_length` so one huge `read_file` or search output cannot instantly
 /// overflow a small context model in a single turn.
 ///
-/// - Command/verification outputs (`run_shell`, `run_tests`, `run_linter`) and failed tool results
+/// - Failed tool results
 ///   use head+tail truncation (20% head / 80% tail) so trailing errors/summaries survive.
 /// - `read_file` truncates at a line boundary and appends a `start_line` continuation hint.
 /// - Other tools truncate cleanly at a line boundary.
@@ -124,7 +124,7 @@ pub(super) fn cap_tool_output_for_context_named(
         return text.to_string();
     }
 
-    let prefer_tail = !success || tool_name == "run_shell" || text.starts_with("ERROR: ");
+    let prefer_tail = !success || text.starts_with("ERROR: ");
     if prefer_tail {
         return symphony_exec::truncate_head_tail(text, max_chars, 20);
     }

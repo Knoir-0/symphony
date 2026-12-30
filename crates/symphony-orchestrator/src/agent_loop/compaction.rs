@@ -228,16 +228,6 @@ fn summarize_tool_result_for_compaction(
         return format!("{label} -> {short}");
     }
 
-    if tool_name == "run_shell" {
-        let (short, clipped) = clip_chars_at_line_boundary(trimmed, 240);
-        let one_line = short.replace('\n', " | ");
-        return if clipped {
-            format!("{label} -> ok: {one_line}…")
-        } else {
-            format!("{label} -> ok: {one_line}")
-        };
-    }
-
     let (short, clipped) = clip_chars_at_line_boundary(trimmed, 220);
     let one_line = short.replace('\n', " ");
     if clipped {

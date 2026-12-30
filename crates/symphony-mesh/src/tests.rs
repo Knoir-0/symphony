@@ -2071,11 +2071,12 @@ async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
             id: None,
             scope: PermissionScopeLevel::Workspace,
             workspace_id: Some(ws.id),
-            matcher: PermissionMatcher::Shell {
-                pattern: "cargo test *".into(),
+            matcher: PermissionMatcher::File {
+                actions: vec![symphony_core::permissions::FileAction::Delete],
+                glob: "tmp/**".into(),
             },
             decision: PermissionDecision::Allow,
-            description: Some("Allow cargo tests".into()),
+            description: Some("Allow deleting tmp files".into()),
         })
         .unwrap();
     host_a
@@ -2086,8 +2087,9 @@ async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
             id: None,
             scope: PermissionScopeLevel::Global,
             workspace_id: None,
-            matcher: PermissionMatcher::Shell {
-                pattern: "git status*".into(),
+            matcher: PermissionMatcher::Web {
+                actions: vec![symphony_core::permissions::WebAction::Search],
+                domain_glob: None,
             },
             decision: PermissionDecision::Allow,
             description: None,
@@ -2128,8 +2130,9 @@ async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
             id: None,
             scope: PermissionScopeLevel::Workspace,
             workspace_id: Some(ws.id),
-            matcher: PermissionMatcher::Shell {
-                pattern: "rm -rf *".into(),
+            matcher: PermissionMatcher::File {
+                actions: vec![symphony_core::permissions::FileAction::Delete],
+                glob: "**".into(),
             },
             decision: PermissionDecision::Allow,
             description: None,
@@ -2144,11 +2147,12 @@ async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
             id: None,
             scope: PermissionScopeLevel::Global,
             workspace_id: None,
-            matcher: PermissionMatcher::Shell {
-                pattern: "rg *".into(),
+            matcher: PermissionMatcher::Web {
+                actions: vec![symphony_core::permissions::WebAction::Fetch],
+                domain_glob: Some("docs.rs".into()),
             },
             decision: PermissionDecision::Allow,
-            description: Some("Allow ripgrep".into()),
+            description: Some("Allow docs.rs".into()),
         })
         .unwrap();
     peer_b
@@ -2420,12 +2424,13 @@ async fn permission_approval_remote_resolution_and_question_dismissal_sync_acros
             goal.id,
             &PermissionApprovalInput {
                 call_id: "call_sync_1".into(),
-                tool_name: "run_shell".into(),
-                arguments: serde_json::json!({ "command": "cargo check" }),
-                summary: "Run `cargo check`".into(),
+                tool_name: "web".into(),
+                arguments: serde_json::json!({ "action": "fetch", "url": "https://docs.rs" }),
+                summary: "web fetch: https://docs.rs".into(),
                 reason: "Strict profile requires approval".into(),
-                suggested_rule: Some(PermissionMatcher::Shell {
-                    pattern: "cargo check".into(),
+                suggested_rule: Some(PermissionMatcher::Web {
+                    actions: vec![symphony_core::permissions::WebAction::Fetch],
+                    domain_glob: Some("docs.rs".into()),
                 }),
             },
         )

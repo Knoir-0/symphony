@@ -1365,7 +1365,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         )
     } else {
         format!(
-            "{DEFAULT_SYSTEM_PROMPT}\nYou are operating in Agent mode inside the registered workspace `{}`. Prefer `files` and `file` over `run_shell` for inspecting, searching, editing, copying, moving, diffing, and reverting files; reserve `run_shell` for builds, tests, linters, and scripts.",
+            "{DEFAULT_SYSTEM_PROMPT}\nYou are operating in Agent mode inside the registered workspace `{}`. Use `files` and `file` for inspecting, searching, editing, copying, moving, diffing, and reverting files.",
             workspace.name
         )
     };

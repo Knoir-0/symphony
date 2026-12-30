@@ -269,9 +269,8 @@ mod tests {
     use symphony_core::protocol::YieldEvent;
     use symphony_core::{Result, SymphonyStore};
     use symphony_exec::{
-        apply_coder_llm_output, read_confined_files, run_sandboxed_verification,
-        snapshot_workspace_files, ApplyChangesResult, VerificationReport, WorkspaceFileContent,
-        WorkspaceSnapshot,
+        apply_coder_llm_output, read_confined_files, snapshot_workspace_files, ApplyChangesResult,
+        WorkspaceFileContent, WorkspaceSnapshot,
     };
     use uuid::Uuid;
 
@@ -355,26 +354,6 @@ mod tests {
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
             Box::pin(async move {
                 apply_coder_llm_output(&self.host_manifest, Path::new(&worktree_path), &raw_output)
-            })
-        }
-
-        fn run_verification(
-            &self,
-            workspace: RegisteredWorkspace,
-            worktree_path: String,
-            command_override: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
-            Box::pin(async move {
-                run_sandboxed_verification(
-                    &self.host_manifest,
-                    Path::new(&workspace.root_path),
-                    Path::new(&worktree_path),
-                    command_override
-                        .as_deref()
-                        .or(workspace.test_command.as_deref()),
-                    Duration::from_secs(15),
-                )
-                .await
             })
         }
 
@@ -1077,11 +1056,7 @@ mod tests {
                 let has_file = openai_tools
                     .iter()
                     .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("file"));
-                let has_run_shell = openai_tools.iter().any(|t| {
-                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("run_shell")
-                });
                 assert!(has_file, "subagent should receive consolidated file tool");
-                assert!(!has_run_shell, "subagent must NOT receive run_shell tool");
 
                 if turn == 0 {
                     Box::pin(async move {

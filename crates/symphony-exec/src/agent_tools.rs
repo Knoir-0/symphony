@@ -15,10 +15,7 @@ use crate::checkpoints::{
     create_scratch_snapshot, diff_against_internal_ref, revert_file_from_internal_ref,
     RevertFileOutcome,
 };
-use crate::ingest::{
-    cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
-};
-use crate::runner::run_sandboxed_verification;
+use crate::ingest::{cap_grep_line, MAX_GREP_LINE_CHARS};
 use crate::saf::{
     is_saf_tree_uri, saf_workspace_provider, MAX_SAF_READ_BYTES, MAX_SAF_WRITE_BYTES,
 };
@@ -95,7 +92,7 @@ pub struct ExecCheckpointContext {
     pub scope: String,
 }
 
-/// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `web`, plus
+/// Dispatches a named built-in agent tool (`files`, `file`, `web`, plus
 /// legacy and shell-verb aliases) strictly confined to `worktree_root` on an authorized
 /// `code_exec` host.
 pub async fn execute_exec_tool(
@@ -611,28 +608,6 @@ pub async fn execute_exec_tool_with_checkpoint_store(
                 ))),
             }
         }
-        "run_shell" => {
-            let command = req_str(canon_args, "command")?;
-            let timeout_secs = opt_usize(canon_args, "timeout_secs")
-                .unwrap_or(60)
-                .clamp(5, 300) as u64;
-            let report = run_sandboxed_verification(
-                host_manifest,
-                workspace_root,
-                &canon_wt,
-                Some(command),
-                Duration::from_secs(timeout_secs),
-            )
-            .await?;
-            let formatted = format_verification_report(&report, false);
-            return Ok(ToolExecutionOutput {
-                tool_name: tool_name.to_string(),
-                success: report.passed,
-                output: truncate_head_tail(&formatted, MAX_TOOL_OUTPUT_CHARS, 20),
-                duration_ms: report.duration_ms,
-                modified_files: vec![],
-            });
-        }
         other => {
             return Ok(ToolExecutionOutput::err(
                 other,
@@ -686,76 +661,6 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 fn opt_usize(args: &Value, key: &str) -> Option<usize> {
     args.get(key).and_then(Value::as_u64).map(|v| v as usize)
-}
-
-fn format_verification_report(
-    report: &crate::runner::VerificationReport,
-    compact_verification_noise: bool,
-) -> String {
-    let mut out = format!("{}\n", report.summary);
-    let stdout = compact_command_stream(&report.stdout, report.passed, compact_verification_noise);
-    if !stdout.trim().is_empty() {
-        out.push_str("\n--- stdout ---\n");
-        out.push_str(stdout.trim());
-        out.push('\n');
-    }
-    let stderr = compact_command_stream(&report.stderr, report.passed, compact_verification_noise);
-    if !stderr.trim().is_empty() {
-        out.push_str("\n--- stderr ---\n");
-        out.push_str(stderr.trim());
-        out.push('\n');
-    }
-    out
-}
-
-/// Detects a standard linter/typecheck command for the workspace.
-pub fn detect_default_linter_command(repo_root: &Path) -> Option<String> {
-    if repo_root.join("Cargo.toml").is_file() {
-        return Some("cargo clippy --all-targets -- -D warnings".to_string());
-    }
-    if repo_root.join("package.json").is_file() {
-        if let Ok(raw) = std::fs::read_to_string(repo_root.join("package.json")) {
-            if raw.contains("\"lint\"") {
-                return Some("npm run lint".to_string());
-            }
-            if raw.contains("\"typecheck\"") {
-                return Some("npm run typecheck".to_string());
-            }
-        }
-        if repo_root.join("tsconfig.json").is_file() {
-            return Some("npx tsc --noEmit".to_string());
-        }
-    }
-    if repo_root.join("pyproject.toml").is_file() || repo_root.join("ruff.toml").is_file() {
-        return Some("ruff check .".to_string());
-    }
-    if repo_root.join("go.mod").is_file() {
-        return Some("go vet ./...".to_string());
-    }
-    if repo_root.join("build.gradle.kts").is_file() || repo_root.join("build.gradle").is_file() {
-        if repo_root.join("gradlew").is_file() {
-            return Some("./gradlew check".to_string());
-        }
-        return Some("gradle check".to_string());
-    }
-    if repo_root.join("pom.xml").is_file() {
-        if repo_root.join("mvnw").is_file() {
-            return Some("./mvnw test-compile".to_string());
-        }
-        return Some("mvn test-compile".to_string());
-    }
-    if repo_root.join("Package.swift").is_file() {
-        return Some("swift build".to_string());
-    }
-    if crate::runner::dir_has_file_extension(repo_root, ".sln")
-        || crate::runner::dir_has_file_extension(repo_root, ".csproj")
-    {
-        return Some("dotnet build --nologo".to_string());
-    }
-    if repo_root.join("CMakeLists.txt").is_file() && repo_root.join("build").is_dir() {
-        return Some("cmake --build build".to_string());
-    }
-    None
 }
 
 fn tool_list_dir(canon_wt: &Path, rel: &str, max_depth: usize) -> Result<String> {
@@ -1251,13 +1156,6 @@ async fn execute_saf_tool(
                     "unsupported file action '{other}'; use read, write, edit, delete, move, or copy"
                 ))),
             }
-        }
-        "run_shell" => {
-            return Ok(ToolExecutionOutput::err(
-                tool_name,
-                "Shell commands are unavailable for Android scoped folder workspaces.",
-                started.elapsed().as_millis() as u64,
-            ));
         }
         other => {
             return Ok(ToolExecutionOutput::err(

@@ -31,7 +31,7 @@
   - Preserve mTLS 1.3 (Ed25519) for peer communication, SHA-256 verification for model artifacts, and worktree/opt-in (`--enable-code-exec`) isolation for code execution.
 - **Fast preemption:** Changes to `symphony-idle`, `symphony-inference`, or `symphony-orchestrator` must preserve `<500ms` yield behavior when a device becomes active.
 - **Minimal context & zero token pollution:** All changes to context construction or the core agent loop (`symphony-orchestrator`) must **never** inject unnecessary tokens, unsolicited content snippets, or redundant prose into prompts. Inject only the minimum strictly required information (e.g., compact key/file listings — never full workspace memory bodies or previews); the agent must fetch details on demand via tools.
-- **Transparent internal worktrees:** Internal git worktrees are an implementation detail and must **never** be exposed to the agent (no worktree terminology or dual root/worktree paths in prompts or tool outputs). All tools (`file`, `files`, `run_shell`, `git`, `workspace_info`) must behave identically to operating on a normal workspace, including when the workspace is a subdirectory of a git repository.
+- **Transparent internal worktrees:** Internal git worktrees are an implementation detail and must **never** be exposed to the agent (no worktree terminology or dual root/worktree paths in prompts or tool outputs). All tools (`file`, `files`, `workspace_info`) must behave identically to operating on a normal workspace, including when the workspace is a subdirectory of a git repository.
 
 ## Verification
 

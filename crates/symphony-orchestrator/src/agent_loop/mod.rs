@@ -234,7 +234,7 @@ pub struct AgentLoopConfig {
     pub allow_web_tools: bool,
     /// Opt-in flag to expose `git_push` and `create_pull_request`.
     pub allow_git_push: bool,
-    /// Grace period (in milliseconds) before eligible long-running tools (`run_shell`,
+    /// Grace period (in milliseconds) before eligible long-running tools (`delegate_subtasks`,
     /// `delegate_subtasks`, `mcp__*`, and slow web calls)
     /// automatically detach into a background job and return a `job_id`.
     /// `None` uses [`DEFAULT_BACKGROUND_TOOL_GRACE_MS`] (4000ms); `Some(0)` disables
@@ -531,7 +531,7 @@ where
     });
     role_tools.retain(|t| t.category != ToolCategory::Git);
     if is_android_hosted {
-        role_tools.retain(|t| t.category != ToolCategory::Shell && t.category != ToolCategory::Mcp);
+        role_tools.retain(|t| t.category != ToolCategory::Mcp);
     }
     role_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
@@ -549,7 +549,7 @@ where
 
     if is_android_hosted && !config.read_only {
         enriched_system.push_str(
-            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `file`), but shell commands (`run_shell`), git, and MCP tools are unavailable.",
+            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `file`), while git and MCP tools are unavailable.",
         );
     }
 
@@ -575,7 +575,7 @@ where
 
     if allowed_tool_names.contains("web") {
         enriched_system.push_str(
-            "\n\nWeb Access: Use `web` (`search` or `fetch`) instead of `curl`/`wget` in `run_shell` when you need up-to-date docs, package versions, or unfamiliar errors beyond the local workspace.",
+            "\n\nWeb Access: Use `web` (`search` or `fetch`) when you need up-to-date docs, package versions, or unfamiliar errors beyond the local workspace.",
         );
     }
 
@@ -584,7 +584,7 @@ where
         .any(|name| is_background_eligible(name, &Value::Null, true, 0))
     {
         enriched_system.push_str(
-            "\n\nBackground Tool Execution: Long-running tools (`run_shell`, `delegate_subtasks`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes. Avoid editing files in the workspace while a background test/build `run_shell` job is still running.",
+            "\n\nBackground Tool Execution: Long-running tools (`delegate_subtasks`, `web`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes.",
         );
     }
 
@@ -1813,8 +1813,8 @@ where
                         }
                     };
 
-                    // If a mutating tool succeeded, invalidate prior read/test call signatures so
-                    // legitimate re-checks (e.g. `run_tests` -> `edit_file` -> `run_tests`) are
+                    // If a mutating tool succeeded, invalidate prior read/search call signatures so
+                    // legitimate re-checks (e.g. `file(read)` -> `file(edit)` -> `file(read)`) are
                     // not misclassified as duplicate loops. Keep this call's own signature so
                     // repeating the exact same mutating call back-to-back is still caught.
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {

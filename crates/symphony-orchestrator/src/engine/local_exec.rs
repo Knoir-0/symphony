@@ -1,14 +1,12 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use symphony_core::domain::{CapabilityManifest, RegisteredWorkspace};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
     apply_coder_llm_output, authorize_workspace_access, checkpoint_store_dir,
     execute_exec_tool_with_checkpoint_store, list_scratch_snapshots, read_confined_files,
-    run_sandboxed_verification, snapshot_workspace_files, worktree_checkpoint_store_dir,
-    ApplyChangesResult, ExecCheckpointContext, ToolExecutionOutput, VerificationReport,
-    WorkspaceFileContent, WorkspaceSnapshot,
+    snapshot_workspace_files, worktree_checkpoint_store_dir, ApplyChangesResult,
+    ExecCheckpointContext, ToolExecutionOutput, WorkspaceFileContent, WorkspaceSnapshot,
 };
 
 use super::{BoxFuture, WorkspaceExecPort};
@@ -104,26 +102,6 @@ impl WorkspaceExecPort for LocalWorkspaceExecPort {
             })
             .await
             .map_err(|e| SymphonyError::Exec(format!("apply_coder join error: {e}")))?
-        })
-    }
-
-    fn run_verification(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        command_override: Option<String>,
-    ) -> BoxFuture<'_, Result<VerificationReport>> {
-        let manifest = self.manifest.clone();
-        Box::pin(async move {
-            let cmd = command_override.or_else(|| workspace.test_command.clone());
-            run_sandboxed_verification(
-                &manifest,
-                Path::new(&workspace.root_path),
-                Path::new(&worktree_path),
-                cmd.as_deref(),
-                Duration::from_secs(90),
-            )
-            .await
         })
     }
 

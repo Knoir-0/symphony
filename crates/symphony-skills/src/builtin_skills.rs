@@ -49,18 +49,18 @@ min_model_tier: small
 name: bug-hunter-debugger
 description: Systematically reproduce, root-cause, and fix software bugs, CI build/compile failures, lint errors, and regressions.
 domain: core_engineering
-tools: [files, file, run_shell]
+tools: [files, file]
 auto_match: [bug, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
 
-1. **Reproduce First**: Run tests, linters, or a targeted command via `run_shell` to observe the exact failure, compiler diagnostic, or stack trace. (In read-only/Plan mode where shell/edit tools are unavailable, skip execution and trace the failure statically.)
-2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `files` (`action: "grep"`) and `file` (`action: "read"`) to trace callers, state transitions, and related modules.
+1. **Trace Failure First**: Use `files` (`action: "grep"`) and `file` (`action: "read"`) to locate the exact error message, compiler diagnostic, or stack trace.
+2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Trace callers, state transitions, and related modules.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
 4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `file` (`action: "edit"`) to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
-6. **Verify Cleanly**: Run the test suite and linter via `run_shell` until both pass with zero warnings.
+6. **Verify Cleanly**: Note the exact test and linter commands to run and confirm the edited code is clean.
 "#,
         ),
         (
@@ -69,7 +69,7 @@ min_model_tier: small
 name: tdd-and-testing
 description: Implement features with TDD and expand deterministic test coverage for edge cases and error paths.
 domain: core_engineering
-tools: [files, file, run_shell]
+tools: [files, file]
 auto_match: [add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
 ---
@@ -79,7 +79,7 @@ min_model_tier: small
 2. **Design Minimal Interfaces**: For new features, keep public types small, strictly typed, and backwards-compatible; avoid speculative abstractions.
 3. **Target High-Value Deterministic Tests**: Cover happy paths, untested branches, boundary/empty inputs, error propagation, and concurrency/state transitions using tempdirs or mocks rather than sleeps or external network calls. For new features, write failing tests first.
 4. **Implement Incrementally (or Propose in Plan Mode)**: Use `file` (`action: "edit"` or `"write"`) in focused changes rather than whole-file rewrites. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
-5. **Iterate Until Green**: Run tests and linters via `run_shell`; inspect full compiler/test diagnostics and fix every warning before finishing.
+5. **Verify**: Re-read edited code and tests carefully and note the exact test and linter commands to run.
 "#,
         ),
         (
@@ -88,16 +88,16 @@ min_model_tier: small
 name: safe-refactor
 description: Refactor code structure without changing external behavior, verified at every step by tests and diffs.
 domain: core_engineering
-tools: [files, file, run_shell]
+tools: [files, file]
 auto_match: [refactor, clean up, simplify, deduplicate, modularize]
 min_model_tier: small
 ---
 # Safe Refactoring Playbook
 
-1. **Establish a Green Baseline**: Run tests via `run_shell` before making any edits so you know tests pass initially.
+1. **Inspect Existing Tests**: Read the relevant tests and callers before making any edits so behavior invariants are clear.
 2. **Audit All Callers**: Use `files` (`action: "grep"`) to find every reference to symbols you plan to move or rename.
 3. **Refactor in Small Steps**: Prefer `file` (`action: "edit"` and `"move"`) over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
-4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then re-read edited sections with `file` (`action: "read"`) to confirm no unintended behavioral drift.
+4. **Re-Verify Continuously**: Re-read edited sections with `file` (`action: "read"`) and `file` (`action: "diff"`) to confirm no unintended behavioral drift.
 "#,
         ),
         (
@@ -126,7 +126,7 @@ min_model_tier: small
 name: api-contract-engineer
 description: Evolve REST, RPC, GraphQL, and IPC contracts safely with boundary validation and synced client/server types.
 domain: core_engineering
-tools: [files, file, run_shell]
+tools: [files, file]
 auto_match: [api contract, ipc, endpoint, rest api, graphql, rpc, breaking change, request schema, response schema, payload, webhook, openapi]
 min_model_tier: small
 ---
@@ -135,7 +135,7 @@ min_model_tier: small
 1. **Trace Both Sides of the Boundary**: Use `files` (`action: "grep"`) and `file` (`action: "read"`) to inspect server handlers/commands, shared DTOs/schemas, client callers, and mocks before modifying any contract.
 2. **Evolve Backwards-Compatibly**: Prefer additive optional fields with defaults (`#[serde(default)]`, optional client properties) over renaming or removing fields unless a breaking change is explicitly requested.
 3. **Validate at Boundaries**: Validate external inputs explicitly, return structured status codes or typed errors, and avoid silent fallbacks.
-4. **Update All Layers in Sync**: Keep backend schemas, serialization, frontend/client types, and tests aligned; verify with tests and linters via `run_shell`. (In read-only/Plan mode, list every affected file and schema diff instead of editing.)
+4. **Update All Layers in Sync**: Keep backend schemas, serialization, frontend/client types, and tests aligned. (In read-only/Plan mode, list every affected file and schema diff instead of editing.)
 "#,
         ),
         (
@@ -144,7 +144,7 @@ min_model_tier: small
 name: database-sql-engineer
 description: Design safe SQLite/Postgres/MySQL schemas, additive migrations, indexed queries, and transactional data access.
 domain: core_engineering
-tools: [files, file, run_shell]
+tools: [files, file]
 auto_match: [sql, sqlite, postgres, postgresql, mysql, database, migration, schema migration, query plan, sqlx, diesel, rusqlite, prisma, drizzle, alembic, orm]
 min_model_tier: small
 ---
@@ -153,7 +153,7 @@ min_model_tier: small
 1. **Inspect Existing Schema & Migrations**: Use `files` (`action: "find"` / `"grep"`) and `file` (`action: "read"`) to read current table definitions, indexes, foreign keys, and migration conventions before changing anything.
 2. **Write Safe, Additive Migrations**: Prefer additive changes (`ADD COLUMN` with defaults, new tables/indexes) and idempotent guards (`IF NOT EXISTS`); avoid destructive `DROP`/`ALTER` rewrites without an explicit data-backfill and rollback plan.
 3. **Guard Performance & Integrity**: Always use parameterized queries (never string-interpolate values), verify indexes on filter/join keys (`EXPLAIN QUERY PLAN` / `EXPLAIN`), and wrap multi-step writes in atomic transactions.
-4. **Verify Against Real Data Paths**: Test migrations on both a fresh database and an existing populated schema via `run_shell`. (In read-only/Plan mode, specify the exact DDL, backfill steps, and rollback plan without executing.)
+4. **Verify Against Real Data Paths**: Ensure migrations handle both a fresh database and an existing populated schema cleanly. (In read-only/Plan mode, specify the exact DDL, backfill steps, and rollback plan without executing.)
 "#,
         ),
         // --- Language & Stack Specialists (8) ---
@@ -163,7 +163,7 @@ min_model_tier: small
 name: rust-systems-engineer
 description: Idiomatic Rust development covering ownership, async Tokio, error handling, Cargo workspaces, and Clippy.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [Cargo.toml]
 auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde, rustc, rustfmt, ".rs"]
 min_model_tier: small
@@ -184,7 +184,7 @@ min_model_tier: small
 name: typescript-js-engineer
 description: Modern TypeScript, JavaScript, Node.js, and React/Vite/Tailwind engineering with strict type safety.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [package.json, tsconfig.json]
 auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, css, ".ts", ".tsx", ".js", ".jsx"]
 min_model_tier: small
@@ -194,7 +194,7 @@ min_model_tier: small
 1. **Inspect Package & Types**: Read `package.json`, `tsconfig.json`, and core type definitions (e.g. `src/types.ts`) to match the project's framework (React, Node.js, Next.js, Vue/Svelte, etc.) and package manager.
 2. **Strict Type Safety**: Avoid `any`; keep frontend/client interfaces aligned with backend JSON schemas and validate external inputs at boundaries.
 3. **Clean State & Lifecycle**: In UI components, handle loading, empty, and error states gracefully and clean up SSE/WebSocket/timer effects in `useEffect`. In Node/backend code, propagate errors cleanly and close resources on shutdown.
-4. **Verify**: Run `npx tsc --noEmit`, lint, and tests/build (`npm run build` / `npm test`) via `run_shell` to ensure zero type or bundler errors. (In read-only/Plan mode, cite these commands in your verification plan.)
+4. **Verify**: Cite `npx tsc --noEmit`, lint, and build/test commands (`npm run build` / `npm test`) in your verification checklist.
 "#,
         ),
         (
@@ -203,7 +203,7 @@ min_model_tier: small
 name: python-backend-engineer
 description: Clean Python 3.10+ engineering with type hints, pytest/unittest, ruff linting, and virtual environment awareness.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [pyproject.toml, requirements.txt, setup.py, Pipfile, uv.lock]
 auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip, ".py"]
 min_model_tier: small
@@ -212,7 +212,7 @@ min_model_tier: small
 
 1. **Inspect Environment**: Check `pyproject.toml`, `requirements.txt`, or `pytest.ini` to see tooling and Python version.
 2. **Write Typed, Idiomatic Python**: Use type annotations, context managers, dataclasses/Pydantic models, and explicit exception handling.
-3. **Verify**: Run `pytest` or `python3 -m unittest` and `ruff check .` (if available) via `run_shell`. (In read-only/Plan mode, cite these commands in your verification plan.)
+3. **Verify**: Cite `pytest` or `python3 -m unittest` and `ruff check .` in your verification checklist.
 "#,
         ),
         (
@@ -221,7 +221,7 @@ min_model_tier: small
 name: go-backend-engineer
 description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [go.mod]
 auto_match: [golang, go.mod, goroutine, channel, go test, go vet, go build, go run, go mod, gofmt, ".go"]
 min_model_tier: small
@@ -232,7 +232,7 @@ min_model_tier: small
 2. **Idiomatic Practices**:
    - Always check and wrap errors (`fmt.Errorf("...: %w", err)`), propagate `context.Context`, and avoid goroutine leaks.
    - Keep interfaces small and defined by the consumer.
-3. **Verify**: Run `go test ./...` and `go vet ./...` via `run_shell`. (In read-only/Plan mode, cite these commands in your verification plan.)
+3. **Verify**: Cite `go test ./...` and `go vet ./...` in your verification checklist.
 "#,
         ),
         (
@@ -241,7 +241,7 @@ min_model_tier: small
 name: cpp-systems-engineer
 description: Modern C and C++ systems engineering covering CMake/Meson builds, RAII/memory safety, clang-tidy, and ctest.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [CMakeLists.txt, meson.build, compile_commands.json, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [cmake, meson, c++, cpp, clang, gcc, ctest, segfault, valgrind, sanitizer, header file, ".c", ".cc", ".cpp", ".h", ".hpp"]
 min_model_tier: small
@@ -252,7 +252,7 @@ min_model_tier: small
 2. **Memory & Ownership Discipline**:
    - Prefer RAII, smart pointers (`std::unique_ptr`), `std::span`/`std::string_view`, and explicit bounds checks over raw owning pointers.
    - Keep header dependencies minimal with `#pragma once` or include guards and avoid undefined behavior.
-3. **Build & Verify**: Build out-of-tree (e.g. `cmake --build build`), run `ctest --test-dir build --output-on-failure` (or `meson test -C builddir`) via `run_shell`, and check `clang-tidy` or compiler warnings when available. (In read-only/Plan mode, cite these commands in your verification plan.)
+3. **Build & Verify**: Cite out-of-tree build and test commands (e.g. `cmake --build build`, `ctest --test-dir build --output-on-failure`, or `meson test -C builddir`) in your verification checklist.
 "#,
         ),
         (
@@ -261,7 +261,7 @@ min_model_tier: small
 name: jvm-kotlin-java-engineer
 description: Idiomatic Java and Kotlin engineering for JVM backends and Android apps using Gradle or Maven wrappers.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [pom.xml, build.gradle, build.gradle.kts, settings.gradle, settings.gradle.kts]
 auto_match: [java, kotlin, gradle, maven, jvm, spring boot, junit, android, coroutine, ktlint, checkstyle, ".java", ".kt", ".kts"]
 min_model_tier: small
@@ -272,7 +272,7 @@ min_model_tier: small
 2. **Idiomatic Practices**:
    - Prefer `./gradlew` or `./mvnw` wrappers over global binaries for reproducible builds.
    - Use non-null types, immutable data classes/records, structured concurrency (`kotlinx.coroutines` or `CompletableFuture`), and explicit resource cleanup (`use` / try-with-resources).
-3. **Verify Cleanly**: Run targeted tests (`./gradlew test` or `./mvnw test`) and project checks/linters (`./gradlew check` / `ktlintCheck` / `checkstyleMain`) via `run_shell`. (In read-only/Plan mode, cite these commands in your verification plan.)
+3. **Verify Cleanly**: Cite targeted test (`./gradlew test` or `./mvnw test`) and lint (`./gradlew check` / `ktlintCheck` / `checkstyleMain`) commands in your verification checklist.
 "#,
         ),
         (
@@ -281,7 +281,7 @@ min_model_tier: small
 name: swift-apple-engineer
 description: Idiomatic Swift engineering for macOS, iOS, and SwiftPM packages with strict concurrency and XCTest/Swift Testing.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [Package.swift, "*.xcodeproj", "*.xcworkspace"]
 auto_match: [swift, swiftpm, swiftui, xcode, xctest, cocoa, appkit, uikit, sendable, mainactor, ".swift"]
 min_model_tier: small
@@ -292,7 +292,7 @@ min_model_tier: small
 2. **Idiomatic Swift & Concurrency**:
    - Favor value types (`struct`/`enum`), avoid retain cycles (`[weak self]`), and prefer typed `throws` / `Result` over force-unwrapping (`!`).
    - Honor Swift Concurrency isolation (`async`/`await`, `@MainActor`, `Sendable`) without blindly suppressing warnings.
-3. **Build & Test**: Run `swift test` (or `xcodebuild test` for Xcode schemes) and `swift build` / `swiftlint` (if configured) via `run_shell`. (In read-only/Plan mode, cite these commands in your verification plan.)
+3. **Build & Test**: Cite `swift test` (or `xcodebuild test`) and `swift build` / `swiftlint` in your verification checklist.
 "#,
         ),
         (
@@ -301,7 +301,7 @@ min_model_tier: small
 name: csharp-dotnet-engineer
 description: Modern C# and .NET engineering with nullable reference types, async/CancellationToken propagation, and dotnet test.
 domain: language_stack
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: ["*.csproj", "*.sln", Directory.Build.props, global.json]
 auto_match: [csharp, "c#", dotnet, aspnet, nuget, csproj, xunit, nunit, mstest, blazor, linq, ".cs"]
 min_model_tier: small
@@ -311,7 +311,7 @@ min_model_tier: small
 1. **Inspect Solution & Projects**: Read `*.sln`, `*.csproj`, `Directory.Build.props`, and `global.json` to respect the target framework (`TargetFramework`), nullable settings, and SDK version.
 2. **Idiomatic .NET Practices**:
    - Respect nullable reference types, propagate `CancellationToken` through async methods, dispose resources with `using`, and avoid sync-over-async (`.Result` / `.Wait()`).
-3. **Verify**: Run `dotnet test` and `dotnet build --nologo` (or `dotnet format --verify-no-changes`) via `run_shell`. (In read-only/Plan mode, cite these commands in your verification plan.)
+3. **Verify**: Cite `dotnet test` and `dotnet build --nologo` (or `dotnet format --verify-no-changes`) in your verification checklist.
 "#,
         ),
         // --- Quality, Security & Review (3) ---
@@ -321,7 +321,7 @@ min_model_tier: small
 name: pr-code-reviewer
 description: Conduct a thorough, actionable code review of diffs focusing on correctness, edge cases, and maintainability.
 domain: quality_security
-tools: [file, files, run_shell]
+tools: [file, files]
 auto_match: [code review, review diff, review pr, audit diff, check pr, inspect changes, review changes]
 min_model_tier: small
 ---
@@ -329,7 +329,7 @@ min_model_tier: small
 
 1. **Inspect Modified Files**: Read every referenced or modified file with `file` (`action: "read"`) and search callers with `files` (`action: "grep"`).
 2. **Check Correctness & Edge Cases**: Read surrounding context with `file` (`action: "read"`) for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
-3. **Verify Tests & Lints**: Confirm tests and linters pass cleanly via `run_shell`. (In read-only/Plan mode where shell tools are unavailable, skip execution and note which test/lint commands should be run.)
+3. **Verify Tests & Lints**: Note which test and lint commands should be run to confirm the changes pass cleanly.
 4. **Report Findings Clearly**: Categorize issues as **Blocker**, **Suggestion**, or **Nit** with exact `file:line` references.
 "#,
         ),
@@ -357,13 +357,13 @@ min_model_tier: small
 name: performance-profiler
 description: Identify algorithmic bottlenecks, excessive allocations, blocking I/O on async threads, and N+1 queries.
 domain: quality_security
-tools: [files, file, run_shell]
+tools: [files, file]
 auto_match: [performance, latency, memory leak, memory usage, benchmark, bottleneck, profile]
 min_model_tier: small
 ---
 # Performance Profiler Playbook
 
-1. **Measure Before Optimizing**: Establish a reproducible timing or benchmark command via `run_shell`. (In read-only/Plan mode where shell/edit tools are unavailable, perform static hot-path analysis and cite exact `file:line` findings.)
+1. **Analyze Hot Paths**: Perform static hot-path analysis and cite exact `file:line` findings along with a reproducible benchmark command.
 2. **Hunt Hot-Path Anti-Patterns**: Look for O(N^2) loops, repeated disk/DB reads inside loops, unnecessary cloning of large buffers, and synchronous I/O blocking async executors.
 3. **Optimize Surgically**: Apply the highest-leverage fix with `file` (`action: "edit"`) and re-measure to prove improvement without breaking correctness.
 "#,
@@ -375,7 +375,7 @@ min_model_tier: small
 name: shell-devops-engineer
 description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
 domain: git_docs_ops
-tools: [file, files, run_shell]
+tools: [file, files]
 detect_files: [Dockerfile, docker-compose.yml, compose.yml, Makefile, Justfile, .github, .gitlab-ci.yml, mise.toml, scripts, packaging]
 auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
 min_model_tier: small
@@ -384,7 +384,7 @@ min_model_tier: small
 
 1. **Defensive Shell Scripts**: Start bash scripts with `set -euo pipefail`, quote all variable expansions (`"$var"`), and check required tools upfront.
 2. **Idempotency**: Ensure install/build scripts can be safely re-run without corrupting state.
-3. **Lint & Dry-Run**: Validate scripts with `bash -n <script>` (or `shellcheck` if installed) via `run_shell`.
+3. **Lint & Dry-Run**: Note validation commands such as `bash -n <script>` (or `shellcheck` if installed) to verify syntax.
 "#,
         ),
         (
@@ -393,7 +393,7 @@ min_model_tier: small
 name: dependency-upgrader
 description: Safely check and upgrade project dependencies using package registries, changelog research, and test verification.
 domain: git_docs_ops
-tools: [file, web, run_shell]
+tools: [file, web]
 detect_files: [Cargo.toml, package.json, pyproject.toml, requirements.txt, Pipfile, uv.lock, go.mod, pom.xml, build.gradle, build.gradle.kts, Package.swift, "*.csproj", CMakeLists.txt, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
 min_model_tier: small
@@ -401,9 +401,9 @@ min_model_tier: small
 # Dependency Upgrader Playbook
 
 1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`, or `CMakeLists.txt`.
-2. **Check Latest Versions**: If web tools are enabled, use `web` (`action: "search"` and `"fetch"`) to check latest versions and breaking changes/migration guides before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`, `dotnet list package --outdated`, `go list -m -u all`) or note the offline limitation.
-3. **Apply Minimal Upgrades (or Propose in Plan Mode)**: Update versions with `file` (`action: "edit"`) and regenerate lockfiles via `run_shell`. (In read-only/Plan mode, list the exact version bumps, breaking changes, and upgrade commands instead of editing.)
-4. **Fix Breaking Changes & Verify**: Run tests and linters via `run_shell` until everything builds and passes cleanly.
+2. **Check Latest Versions**: If web tools are enabled, use `web` (`action: "search"` and `"fetch"`) to check latest versions and breaking changes/migration guides before bumping versions. If web tools are disabled, note the offline limitation and cite the local registry check commands.
+3. **Apply Minimal Upgrades (or Propose in Plan Mode)**: Update versions with `file` (`action: "edit"`) and note lockfile regeneration commands. (In read-only/Plan mode, list the exact version bumps, breaking changes, and upgrade commands instead of editing.)
+4. **Fix Breaking Changes & Verify**: Audit call sites for breaking API changes and cite the test and linter commands to run.
 "#,
         ),
         (

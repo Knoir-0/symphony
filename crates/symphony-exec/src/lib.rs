@@ -1,5 +1,5 @@
-//! `symphony-exec` — Scoped file/shell/test tools and isolated internal checkpoints
-//! for explicitly authorized `code_exec` hosts (`PLAN.md` §4.3, §6.4, §9 Phase 4).
+//! `symphony-exec` — Scoped file tools, sandboxed JS custom tools, and isolated internal
+//! checkpoints for explicitly authorized `code_exec` hosts (`PLAN.md` §4.3, §6.4, §9 Phase 4).
 
 pub mod agent_tools;
 pub mod checkpoints;
@@ -7,8 +7,6 @@ pub mod ingest;
 pub mod js_runtime;
 pub mod runner;
 pub mod saf;
-pub mod sandbox;
-pub mod shell_policy;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
@@ -17,8 +15,8 @@ use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 
 pub use agent_tools::{
-    detect_default_linter_command, execute_exec_tool, execute_exec_tool_with_checkpoint_store,
-    ExecCheckpointContext, ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
+    execute_exec_tool, execute_exec_tool_with_checkpoint_store, ExecCheckpointContext,
+    ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
 };
 pub use checkpoints::{
     checkpoint_store_dir, create_checkpoint_commit, create_scratch_snapshot,
@@ -33,18 +31,10 @@ pub use ingest::truncate_head_tail;
 pub use js_runtime::{
     execute_custom_js_tool, JsToolCapabilities, JsToolExecutionResult, JsToolRunRequest,
 };
-pub use runner::{
-    detect_default_test_command, run_sandboxed_verification, validate_verification_command,
-    VerificationReport,
-};
+pub use runner::detect_default_test_command;
 pub use saf::{
     is_saf_tree_uri, register_saf_workspace_provider, saf_workspace_provider, SafWorkspaceProvider,
     MAX_SAF_READ_BYTES,
-};
-pub use sandbox::{OsShellSandbox, SandboxKind, SandboxLaunchSpec};
-pub use shell_policy::{
-    evaluate_shell_command, parse_shell_command, DirectWorktreeSandbox, ParsedShellCommand,
-    ParsedShellSegment, ShellSandboxBackend,
 };
 pub use tools::{
     apply_coder_llm_output, apply_file_changes, apply_unified_diff_patch, extract_interface_hints,
@@ -78,8 +68,6 @@ pub fn authorize_workspace_access(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use chrono::Utc;
     use symphony_core::domain::{
         ComputeTelemetry, CpuArch, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry,
@@ -221,26 +209,10 @@ if __name__ == '__main__':
 "#;
         let applied = apply_coder_llm_output(&manifest, &ws_root, coder_output).unwrap();
         assert_eq!(applied.modified_files.len(), 2);
-
-        // 3. Run sandboxed verification tests inside workspace
-        let report = run_sandboxed_verification(
-            &manifest,
-            &ws_root,
-            &ws_root,
-            ws.test_command.as_deref(),
-            Duration::from_secs(15),
-        )
-        .await
-        .unwrap();
-        assert!(
-            report.passed,
-            "tests failed: {} {}",
-            report.stdout, report.stderr
-        );
     }
 
     #[test]
-    fn detects_tier1_language_test_and_linter_commands() {
+    fn detects_tier1_language_test_commands() {
         // Gradle with wrapper
         let gradle = tempfile::tempdir().unwrap();
         std::fs::write(gradle.path().join("build.gradle.kts"), "").unwrap();
@@ -249,10 +221,6 @@ if __name__ == '__main__':
             detect_default_test_command(gradle.path()).as_deref(),
             Some("./gradlew test")
         );
-        assert_eq!(
-            detect_default_linter_command(gradle.path()).as_deref(),
-            Some("./gradlew check")
-        );
 
         // Maven without wrapper
         let maven = tempfile::tempdir().unwrap();
@@ -260,10 +228,6 @@ if __name__ == '__main__':
         assert_eq!(
             detect_default_test_command(maven.path()).as_deref(),
             Some("mvn test")
-        );
-        assert_eq!(
-            detect_default_linter_command(maven.path()).as_deref(),
-            Some("mvn test-compile")
         );
 
         // SwiftPM
@@ -277,10 +241,6 @@ if __name__ == '__main__':
             detect_default_test_command(swift.path()).as_deref(),
             Some("swift test")
         );
-        assert_eq!(
-            detect_default_linter_command(swift.path()).as_deref(),
-            Some("swift build")
-        );
 
         // .NET
         let dotnet = tempfile::tempdir().unwrap();
@@ -288,10 +248,6 @@ if __name__ == '__main__':
         assert_eq!(
             detect_default_test_command(dotnet.path()).as_deref(),
             Some("dotnet test")
-        );
-        assert_eq!(
-            detect_default_linter_command(dotnet.path()).as_deref(),
-            Some("dotnet build --nologo")
         );
 
         // CMake
@@ -305,10 +261,6 @@ if __name__ == '__main__':
         assert_eq!(
             detect_default_test_command(cmake.path()).as_deref(),
             Some("cmake --build build && ctest --test-dir build --output-on-failure")
-        );
-        assert_eq!(
-            detect_default_linter_command(cmake.path()).as_deref(),
-            Some("cmake --build build")
         );
     }
 
@@ -394,58 +346,5 @@ class RingBuffer {
         assert!(tools::should_skip_repo_path("DerivedData/App/Info.plist"));
         assert!(!tools::should_skip_repo_path("src/bin/symphony.rs"));
         assert!(!tools::should_skip_repo_path("src/Main.kt"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn dropping_verification_command_kills_entire_process_group() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("child.pid");
-        let manifest = test_manifest(true);
-
-        let cmd_str = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
-        let handle = tokio::spawn({
-            let wt = dir.path().to_path_buf();
-            async move {
-                run_sandboxed_verification(
-                    &manifest,
-                    &wt,
-                    &wt,
-                    Some(&cmd_str),
-                    Duration::from_secs(30),
-                )
-                .await
-            }
-        });
-
-        let mut child_pid: Option<i32> = None;
-        for _ in 0..50 {
-            if let Ok(raw) = std::fs::read_to_string(&pid_file) {
-                if let Ok(pid) = raw.trim().parse::<i32>() {
-                    child_pid = Some(pid);
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let pid = child_pid.expect("expected grandchild sleep PID to be recorded");
-
-        handle.abort();
-        let _ = handle.await;
-
-        let mut exited = false;
-        for _ in 0..25 {
-            // SAFETY: signal 0 checks process existence without sending a signal.
-            let rc = unsafe { libc::kill(pid, 0) };
-            if rc != 0 {
-                exited = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(
-            exited,
-            "grandchild process {pid} should be killed when verification runner is dropped"
-        );
     }
 }

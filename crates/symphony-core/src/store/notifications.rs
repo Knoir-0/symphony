@@ -430,10 +430,10 @@ mod tests {
                 dedupe_key: format!("approval:{approval_id}"),
                 category: NotificationCategory::Approval,
                 severity: NotificationSeverity::Warning,
-                title: "Permission required: run_shell".into(),
+                title: "Permission required: web".into(),
                 subtitle: Some("symphony".into()),
-                body: "Run cargo test".into(),
-                command_preview: Some("cargo test --workspace".into()),
+                body: "Fetch https://docs.rs".into(),
+                command_preview: Some("https://docs.rs".into()),
                 deep_link: NotificationDeepLink::Goal {
                     goal_id: goal_id.to_string(),
                 },

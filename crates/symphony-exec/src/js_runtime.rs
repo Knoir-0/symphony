@@ -3,17 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::agent_tools::{validate_public_http_url, MAX_TOOL_OUTPUT_CHARS};
+use crate::ingest::truncate_head_tail;
+use crate::tools::resolve_confined_relative_path;
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{js_string, Context, JsError, JsResult, JsValue, NativeFunction, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use symphony_core::permissions::{PermissionDecision, PermissionPolicy, PolicyPreset};
-
-use crate::agent_tools::{validate_public_http_url, MAX_TOOL_OUTPUT_CHARS};
-use crate::ingest::truncate_head_tail;
-use crate::shell_policy::evaluate_shell_command;
-use crate::tools::resolve_confined_relative_path;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 const EXEC_LOOP_LIMIT: u64 = 500_000;
@@ -30,8 +27,6 @@ pub struct JsToolCapabilities {
     pub allow_read: bool,
     pub allow_write: bool,
     pub allow_network: bool,
-    pub allow_execute: bool,
-    pub code_exec_authorized: bool,
 }
 
 /// Request payload for executing a single-file custom JavaScript tool in the Boa sandbox.
@@ -395,86 +390,6 @@ fn build_ctx_object(ctx: &mut Context, host: HostState) -> JsResult<JsValue> {
         })
     };
 
-    // ctx.shell(command)
-    let shell_host = host.clone();
-    let shell_fn = unsafe {
-        NativeFunction::from_closure(move |_this, args, js_ctx| {
-            if !shell_host.caps.allow_execute {
-                return Err(JsError::from_opaque(
-                    js_string!("permission denied: ctx.shell requires 'execute' permission").into(),
-                ));
-            }
-            if !shell_host.caps.code_exec_authorized {
-                return Err(JsError::from_opaque(
-                    js_string!(
-                        "permission denied: ctx.shell requires opt-in code_exec authorization"
-                    )
-                    .into(),
-                ));
-            }
-            let Some(root) = shell_host.workspace_root.clone() else {
-                return Err(JsError::from_opaque(
-                    js_string!("ctx.shell requires an active workspace").into(),
-                ));
-            };
-            let command = args
-                .first()
-                .ok_or_else(|| {
-                    JsError::from_opaque(
-                        js_string!("ctx.shell(command) requires a command string").into(),
-                    )
-                })?
-                .to_string(js_ctx)?
-                .to_std_string_escaped();
-
-            let eval = evaluate_shell_command(
-                &PermissionPolicy::from_preset(PolicyPreset::Agent),
-                &command,
-            );
-            if matches!(eval.decision, PermissionDecision::Deny) {
-                return Err(JsError::from_opaque(
-                    js_string!(format!("ctx.shell blocked: {}", eval.reason)).into(),
-                ));
-            }
-
-            let shell_result: Result<Value, String> = shell_host.handle.block_on(async move {
-                let mut cmd = tokio::process::Command::new("sh");
-                cmd.arg("-c")
-                    .arg(&command)
-                    .current_dir(&root)
-                    .kill_on_drop(true);
-                if let Some(parent) = root.parent() {
-                    cmd.env("GIT_CEILING_DIRECTORIES", parent);
-                }
-                let out = tokio::time::timeout(Duration::from_secs(8), cmd.output())
-                    .await
-                    .map_err(|_| "shell command timed out".to_string())?
-                    .map_err(|e| format!("failed spawning shell command: {e}"))?;
-                let exit_code = out.status.code().unwrap_or(-1);
-                let stdout = truncate_head_tail(
-                    &String::from_utf8_lossy(&out.stdout),
-                    MAX_TOOL_OUTPUT_CHARS / 2,
-                    50,
-                );
-                let stderr = truncate_head_tail(
-                    &String::from_utf8_lossy(&out.stderr),
-                    MAX_TOOL_OUTPUT_CHARS / 4,
-                    50,
-                );
-                Ok(json!({
-                    "exitCode": exit_code,
-                    "stdout": stdout,
-                    "stderr": stderr,
-                }))
-            });
-
-            let res_val = shell_result.map_err(|e| {
-                JsError::from_opaque(js_string!(format!("ctx.shell failed: {e}")).into())
-            })?;
-            JsValue::from_json(&res_val, js_ctx)
-        })
-    };
-
     let fs_obj = ObjectInitializer::new(ctx)
         .function(fs_read_fn, js_string!("read"), 1)
         .function(fs_write_fn, js_string!("write"), 2)
@@ -484,7 +399,6 @@ fn build_ctx_object(ctx: &mut Context, host: HostState) -> JsResult<JsValue> {
     let ctx_obj = ObjectInitializer::new(ctx)
         .function(log_fn, js_string!("log"), 1)
         .function(fetch_fn, js_string!("fetch"), 2)
-        .function(shell_fn, js_string!("shell"), 1)
         .property(js_string!("fs"), fs_obj, Attribute::READONLY)
         .build();
 

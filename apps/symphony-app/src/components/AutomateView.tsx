@@ -1916,8 +1916,7 @@ export function AutomateView({
                         {draft.agentMode === "agent" &&
                           activeIsAndroidWorkspace && (
                             <p className="text-[0.6875rem] text-zinc-500">
-                              Files only on Android workspaces (no shell, git,
-                              or MCP).
+                              Files only on Android workspaces (no MCP).
                             </p>
                           )}
                       </div>,
@@ -2093,7 +2092,7 @@ export function AutomateView({
                         >
                           <option value="">Inherit Workspace</option>
                           <option value="strict">
-                            Strict (Approve writes &amp; shell)
+                            Strict (Approve deletes, web &amp; MCP)
                           </option>
                           <option value="standard_dev">
                             Standard Dev (Safe local dev)

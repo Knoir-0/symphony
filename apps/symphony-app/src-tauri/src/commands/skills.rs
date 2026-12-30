@@ -206,8 +206,6 @@ pub async fn test_custom_tool(
         allow_read: doc.permissions.contains(&ToolPermission::Read),
         allow_write: doc.permissions.contains(&ToolPermission::Write),
         allow_network: doc.permissions.contains(&ToolPermission::Network),
-        allow_execute: doc.permissions.contains(&ToolPermission::Execute),
-        code_exec_authorized: state.embedded_runtime.code_exec_enabled(),
     };
     let args = if arguments.is_null() {
         serde_json::json!({})

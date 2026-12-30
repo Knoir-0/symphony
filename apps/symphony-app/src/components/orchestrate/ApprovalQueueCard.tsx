@@ -22,8 +22,6 @@ export function formatPermissionMatcher(matcher: PermissionMatcher): string {
         matcher.actions.length > 0 ? matcher.actions.join(",") : "*";
       return `file(${actions}: ${matcher.glob})`;
     }
-    case "shell":
-      return `shell(${matcher.pattern})`;
     case "git": {
       const actions =
         matcher.actions.length > 0 ? matcher.actions.join(",") : "*";
@@ -59,9 +57,6 @@ export function formatPermissionMatcher(matcher: PermissionMatcher): string {
 
 function formatApprovalDetail(approval: PermissionApproval): string {
   const args = approval.arguments ?? {};
-  if (approval.tool_name === "run_shell" && typeof args.command === "string") {
-    return args.command;
-  }
   if (approval.tool_name === "file") {
     const action = typeof args.action === "string" ? args.action : "op";
     const path = typeof args.path === "string" ? args.path : "";

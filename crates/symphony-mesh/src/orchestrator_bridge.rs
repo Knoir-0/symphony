@@ -10,8 +10,7 @@ use symphony_core::domain::{
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
-    ApplyChangesResult, ToolExecutionOutput, VerificationReport, WorkspaceFileContent,
-    WorkspaceSnapshot,
+    ApplyChangesResult, ToolExecutionOutput, WorkspaceFileContent, WorkspaceSnapshot,
 };
 use symphony_inference::{AgentChatMessage, ChatCompletionOptions, ChatMessageInput};
 use symphony_orchestrator::{
@@ -298,11 +297,6 @@ pub enum RemoteExecRpcRequest {
         worktree_path: String,
         raw_output: String,
     },
-    RunVerification {
-        workspace_id: Uuid,
-        worktree_path: String,
-        command_override: Option<String>,
-    },
     ExecuteTool {
         workspace_id: Uuid,
         worktree_path: String,
@@ -318,7 +312,6 @@ pub enum RemoteExecRpcResponse {
     Snapshot(WorkspaceSnapshot),
     Files(Vec<WorkspaceFileContent>),
     Applied(ApplyChangesResult),
-    Verified(VerificationReport),
     ToolResult(ToolExecutionOutput),
 }
 
@@ -374,18 +367,6 @@ pub async fn execute_local_exec_rpc(
             Ok(RemoteExecRpcResponse::Applied(
                 local_exec
                     .apply_coder_output(ws, worktree_path, raw_output)
-                    .await?,
-            ))
-        }
-        RemoteExecRpcRequest::RunVerification {
-            workspace_id,
-            worktree_path,
-            command_override,
-        } => {
-            let ws = load_ws(workspace_id)?;
-            Ok(RemoteExecRpcResponse::Verified(
-                local_exec
-                    .run_verification(ws, worktree_path, command_override)
                     .await?,
             ))
         }
@@ -974,32 +955,6 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 RemoteExecRpcResponse::Applied(a) => Ok(a),
                 _ => Err(SymphonyError::Exec(
                     "unexpected ApplyCoderOutput RPC variant".into(),
-                )),
-            }
-        })
-    }
-
-    fn run_verification(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        command_override: Option<String>,
-    ) -> BoxFuture<'_, Result<VerificationReport>> {
-        Box::pin(async move {
-            match self
-                .dispatch_exec_rpc(
-                    &workspace,
-                    RemoteExecRpcRequest::RunVerification {
-                        workspace_id: workspace.id,
-                        worktree_path,
-                        command_override,
-                    },
-                )
-                .await?
-            {
-                RemoteExecRpcResponse::Verified(v) => Ok(v),
-                _ => Err(SymphonyError::Exec(
-                    "unexpected RunVerification RPC variant".into(),
                 )),
             }
         })

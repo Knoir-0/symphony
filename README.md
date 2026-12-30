@@ -11,7 +11,7 @@ All model weights, prompts, repositories, and inter-device traffic stay strictly
 - **Multi-Device Agentic Orchestration & Live Sync:** Elects the strongest node as **Conductor**, runs an interactive agent loop with tool calls, subagent delegation, bounded context/thought budgets, and Task DAG planning, streams live turns across paired devices, and re-queues interrupted work seamlessly.
 - **Skills, Playbooks & MCP:** Ships built-in workspace tools, loads `SKILL.md` playbooks, and connects to local MCP servers via `symphony-skills`.
 - **Scheduled Automations:** Runs recurring and one-shot agentic jobs on the daemon scheduler with run history, live status, and cancellation.
-- **Isolated Code Execution:** Runs file edits, builds, and tests inside isolated Git worktrees (`.symphony/worktrees/`) only on explicitly opted-in `code_exec` development hosts.
+- **Isolated Code Execution:** Runs scoped file tools, custom JS tools, and internal checkpoints inside isolated workspaces only on explicitly opted-in `code_exec` development hosts.
 - **Unified GGUF Runtime & LAN Cache:** Supervises `llama-server` (`llama.cpp` over Metal, CUDA, Vulkan, or ARM NEON) on desktop and embeds `third_party/llama.cpp` via NDK/JNI on Android, with SHA-256 verified downloads and peer-to-peer LAN model caching.
 
 ## Supported Platforms
@@ -37,7 +37,7 @@ symphony/
 │   ├── symphony-inference/      # Hardware profiler, GGUF manager, LAN peer cache, llama-server & Android JNI runtimes
 │   ├── symphony-idle/           # Platform idle/power/thermal/game monitors & fast-yield state machine
 │   ├── symphony-orchestrator/   # Conductor election, agent loop, Task DAG planner, scheduler & preemption handoff
-│   ├── symphony-exec/           # Git worktree isolation and sandboxed build/test execution
+│   ├── symphony-exec/           # Scoped file tools, sandboxed JS custom tools, and internal checkpoints
 │   ├── symphony-skills/         # Built-in tools, SKILL.md playbook loader, MCP client & registry
 │   └── symphony-daemon/         # Headless background daemon, local control HTTP API, automation scheduler & error logs
 ├── third_party/

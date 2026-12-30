@@ -837,7 +837,6 @@ export type ToolCategory =
   | "filesystem"
   | "search"
   | "edit"
-  | "shell"
   | "git"
   | "web"
   | "skills"
@@ -1160,7 +1159,6 @@ export type OrchestrationAction = "status" | "delegate" | "manage_goal";
 
 export type PermissionMatcher =
   | { kind: "file"; actions: FileAction[]; glob: string }
-  | { kind: "shell"; pattern: string }
   | { kind: "git"; actions: GitAction[]; target_glob?: string | null }
   | { kind: "web"; actions: WebAction[]; domain_glob?: string | null }
   | { kind: "mcp"; server: string; tool_glob: string }

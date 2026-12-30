@@ -134,14 +134,12 @@ mod tests {
         assert!(plan_tools.iter().any(|t| t.name == "files"));
         assert!(plan_tools.iter().any(|t| t.name == "file"));
         assert!(!plan_tools.iter().any(|t| t.name == "git"));
-        assert!(!plan_tools.iter().any(|t| t.name == "run_shell"));
         // Web tools are hidden by default.
         assert!(!plan_tools.iter().any(|t| t.name == "web"));
 
         let agent_tools = reg.tools_for_mode(false);
         assert!(agent_tools.iter().any(|t| t.name == "file"));
         assert!(!agent_tools.iter().any(|t| t.name == "git"));
-        assert!(agent_tools.iter().any(|t| t.name == "run_shell"));
         assert!(agent_tools.iter().any(|t| t.name == "symphony_status"));
         assert!(agent_tools.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!agent_tools.iter().any(|t| t.name == "manage_goal"));
@@ -596,11 +594,10 @@ mod tests {
         assert!(strict_read.iter().any(|t| t.name == "memory"));
         assert!(!strict_read.iter().any(|t| t.name == "git"));
         assert!(strict_read.iter().any(|t| t.name == "symphony_status"));
-        assert!(!strict_read.iter().any(|t| t.name == "run_shell"));
         assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
         assert!(!strict_read.iter().any(|t| t.name == "web"));
 
-        // Read + Write + Execute blocks Delete (`run_shell`) and Network (`web`).
+        // Read + Write + Execute blocks Network (`web`).
         let no_delete = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: false,
@@ -614,7 +611,6 @@ mod tests {
         });
         assert!(no_delete.iter().any(|t| t.name == "file"));
         assert!(!no_delete.iter().any(|t| t.name == "git"));
-        assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
         assert!(!no_delete.iter().any(|t| t.name == "web"));
     }
 
@@ -900,7 +896,7 @@ min_model_tier: medium
         let tmp = tempfile::tempdir().unwrap();
         let global_dir = tmp.path().join("global_skills");
 
-        assert!(is_builtin_tool_name("run_shell"));
+        assert!(is_builtin_tool_name("files"));
         assert!(!is_builtin_tool_name("nonexistent_tool"));
         assert!(!is_builtin_tool_name("mcp__demo__ping"));
 
@@ -908,27 +904,27 @@ min_model_tier: medium
         assert!(set_tool_enabled(&global_dir, "nonexistent_tool", false).is_err());
         assert!(set_tool_enabled(&global_dir, "mcp__demo__ping", false).is_err());
 
-        // Disable run_shell and verify persistence + filtering.
-        assert!(!set_tool_enabled(&global_dir, "run_shell", false).unwrap());
+        // Disable files and verify persistence + filtering.
+        assert!(!set_tool_enabled(&global_dir, "files", false).unwrap());
         let disabled = load_disabled_tools(&global_dir);
-        assert!(disabled.contains("run_shell"));
+        assert!(disabled.contains("files"));
 
         let reg = ToolRegistry::with_builtins_and_disabled(&disabled);
-        assert!(!reg.get("run_shell").unwrap().enabled);
+        assert!(!reg.get("files").unwrap().enabled);
         assert!(reg.get("file").unwrap().enabled);
 
         let agent_tools = reg.tools_for_mode(false);
-        assert!(!agent_tools.iter().any(|t| t.name == "run_shell"));
+        assert!(!agent_tools.iter().any(|t| t.name == "files"));
         assert!(agent_tools.iter().any(|t| t.name == "file"));
 
-        // Re-enable run_shell and verify it returns to agent tools.
-        assert!(set_tool_enabled(&global_dir, "run_shell", true).unwrap());
+        // Re-enable files and verify it returns to agent tools.
+        assert!(set_tool_enabled(&global_dir, "files", true).unwrap());
         let disabled_after = load_disabled_tools(&global_dir);
-        assert!(!disabled_after.contains("run_shell"));
+        assert!(!disabled_after.contains("files"));
         let reg_after = ToolRegistry::with_builtins_and_disabled(&disabled_after);
-        assert!(reg_after.get("run_shell").unwrap().enabled);
+        assert!(reg_after.get("files").unwrap().enabled);
         let agent_tools_after = reg_after.tools_for_mode(false);
-        assert!(agent_tools_after.iter().any(|t| t.name == "run_shell"));
+        assert!(agent_tools_after.iter().any(|t| t.name == "files"));
     }
 
     #[test]

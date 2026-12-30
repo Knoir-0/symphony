@@ -8,8 +8,7 @@ use symphony_core::domain::{
     PowerTelemetry, ThermalStatus,
 };
 use symphony_exec::{
-    execute_exec_tool, ApplyChangesResult, VerificationReport, WorkspaceFileContent,
-    WorkspaceSnapshot,
+    execute_exec_tool, ApplyChangesResult, WorkspaceFileContent, WorkspaceSnapshot,
 };
 use symphony_inference::ToolCallRequest;
 
@@ -37,14 +36,6 @@ impl WorkspaceExecPort for LocalTestExecPort {
         _wt: String,
         _o: String,
     ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
-        unimplemented!()
-    }
-    fn run_verification(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-        _c: Option<String>,
-    ) -> BoxFuture<'_, Result<VerificationReport>> {
         unimplemented!()
     }
     fn execute_tool(
@@ -402,14 +393,6 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
             unimplemented!()
         }
-        fn run_verification(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _c: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
         fn execute_tool(
             &self,
             _workspace: RegisteredWorkspace,
@@ -503,11 +486,11 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         workspace: ws.clone(),
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
 
@@ -599,14 +582,6 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
             unimplemented!()
         }
-        fn run_verification(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _c: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
         fn execute_tool(
             &self,
             _workspace: RegisteredWorkspace,
@@ -615,10 +590,10 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
             _arguments: Value,
         ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
             Box::pin(async move {
-                if tool_name == "run_shell" {
+                if tool_name == "web" {
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     Ok(ToolExecutionOutput::ok(
-                        "run_shell",
+                        "web",
                         "PASSED 42 tests in 120ms",
                         120,
                     ))
@@ -650,8 +625,8 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                         content: String::new(),
                         tool_calls: vec![ToolCallRequest {
                             id: "t1".into(),
-                            name: "run_shell".into(),
-                            arguments: json!({"command": "cargo test"}),
+                            name: "web".into(),
+                            arguments: json!({"action": "search", "query": "rust test"}),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,
@@ -724,11 +699,11 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         workspace: ws.clone(),
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(30),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
 
@@ -764,7 +739,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                 job_id, tool_name, ..
             } => {
                 assert_eq!(job_id, "job-1");
-                assert_eq!(tool_name, "run_shell");
+                assert_eq!(tool_name, "web");
                 saw_bg_event = true;
             }
             AgentLoopEvent::BackgroundJobCompleted {
@@ -774,7 +749,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                 ..
             } => {
                 assert_eq!(job_id, "job-1");
-                assert_eq!(tool_name, "run_shell");
+                assert_eq!(tool_name, "web");
                 assert!(success);
                 saw_completed_event = true;
             }
@@ -811,9 +786,9 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         )
         .unwrap();
 
-    struct VariableShellExecPort;
+    struct VariableDelayExecPort;
 
-    impl WorkspaceExecPort for VariableShellExecPort {
+    impl WorkspaceExecPort for VariableDelayExecPort {
         fn snapshot_files(
             &self,
             _ws: RegisteredWorkspace,
@@ -837,14 +812,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
             unimplemented!()
         }
-        fn run_verification(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _c: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
         fn execute_tool(
             &self,
             _workspace: RegisteredWorkspace,
@@ -853,10 +820,7 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
             arguments: Value,
         ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
             Box::pin(async move {
-                let cmd = arguments
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let cmd = arguments.get("query").and_then(Value::as_str).unwrap_or("");
                 if cmd == "short-bg" {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     Ok(ToolExecutionOutput::ok(tool_name, "short-bg done!", 30))
@@ -903,14 +867,14 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
                         tool_calls: vec![
                             ToolCallRequest {
                                 id: "bg1".into(),
-                                name: "run_shell".into(),
-                                arguments: json!({ "command": "short-bg", "background": true }),
+                                name: "web".into(),
+                                arguments: json!({ "action": "search", "query": "short-bg", "background": true }),
                                 thought_signature: None,
                             },
                             ToolCallRequest {
                                 id: "bg2".into(),
-                                name: "run_shell".into(),
-                                arguments: json!({ "command": "second-bg", "background": true }),
+                                name: "web".into(),
+                                arguments: json!({ "action": "search", "query": "second-bg", "background": true }),
                                 thought_signature: None,
                             },
                         ],
@@ -949,29 +913,16 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         workspace: ws.clone(),
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         // Even with auto-grace disabled (`Some(0)`), explicit `background: true` detaches!
         background_tool_grace_ms: Some(0),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
 
-    store
-        .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
-            id: None,
-            scope: symphony_core::permissions::PermissionScopeLevel::Workspace,
-            workspace_id: Some(ws.id),
-            matcher: symphony_core::permissions::PermissionMatcher::Shell {
-                pattern: "*".into(),
-            },
-            decision: symphony_core::permissions::PermissionDecision::Allow,
-            description: Some("Allow mock shell commands in test".into()),
-        })
-        .unwrap();
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(VariableShellExecPort);
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(VariableDelayExecPort);
     let llm = ReactiveWaitLlm {
         step: AtomicUsize::new(0),
         saw_first_output: std::sync::atomic::AtomicBool::new(false),
@@ -1479,11 +1430,11 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
         workspace: ws.clone(),
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -1559,14 +1510,6 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
             unimplemented!()
         }
-        fn run_verification(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _c: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
         fn execute_tool(
             &self,
             _workspace: RegisteredWorkspace,
@@ -1575,10 +1518,7 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
             arguments: Value,
         ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
             Box::pin(async move {
-                let cmd = arguments
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let cmd = arguments.get("query").and_then(Value::as_str).unwrap_or("");
                 match cmd {
                     "job-a" => {
                         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -1623,14 +1563,14 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
                         tool_calls: vec![
                             ToolCallRequest {
                                 id: "j1".into(),
-                                name: "run_shell".into(),
-                                arguments: json!({ "command": "job-a", "background": true }),
+                                name: "web".into(),
+                                arguments: json!({ "action": "search", "query": "job-a", "background": true }),
                                 thought_signature: None,
                             },
                             ToolCallRequest {
                                 id: "j2".into(),
-                                name: "run_shell".into(),
-                                arguments: json!({ "command": "job-b", "background": true }),
+                                name: "web".into(),
+                                arguments: json!({ "action": "search", "query": "job-b", "background": true }),
                                 thought_signature: None,
                             },
                         ],
@@ -1663,8 +1603,8 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
                             content: String::new(),
                             tool_calls: vec![ToolCallRequest {
                                 id: "j3".into(),
-                                name: "run_shell".into(),
-                                arguments: json!({ "command": "job-c", "background": true }),
+                                name: "web".into(),
+                                arguments: json!({ "action": "search", "query": "job-c", "background": true }),
                                 thought_signature: None,
                             }],
                             tokens_generated: 10,
@@ -1714,25 +1654,13 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         workspace: ws.clone(),
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
-    store
-        .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
-            id: None,
-            scope: symphony_core::permissions::PermissionScopeLevel::Workspace,
-            workspace_id: Some(ws.id),
-            matcher: symphony_core::permissions::PermissionMatcher::Shell {
-                pattern: "*".into(),
-            },
-            decision: symphony_core::permissions::PermissionDecision::Allow,
-            description: Some("Allow mock shell commands in test".into()),
-        })
-        .unwrap();
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(TwoJobExecPort);
     let llm = BgPreserveLlm {
         step: AtomicUsize::new(0),
@@ -2945,14 +2873,6 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
             unimplemented!()
         }
-        fn run_verification(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _c: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
         fn execute_tool(
             &self,
             _ws: RegisteredWorkspace,
@@ -3010,11 +2930,11 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         workspace: ws,
         worktree_path: dir.path().display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
 
@@ -3107,11 +3027,11 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
             Box::pin(async move {
                 if n == 0 {
                     Ok(ToolChatCompletionOutput {
-                        content: "Launching background shell...".into(),
+                        content: "Launching background web search...".into(),
                         tool_calls: vec![ToolCallRequest {
                             id: "call_bg_1".into(),
-                            name: "run_shell".into(),
-                            arguments: json!({ "command": "sleep 30", "background": true }),
+                            name: "web".into(),
+                            arguments: json!({ "action": "search", "query": "sleep 30", "background": true }),
                             thought_signature: None,
                         }],
                         tokens_generated: 8,
@@ -3137,19 +3057,6 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         .create_goal(Some(ws.id), "BG abort test", "launch bg job", None)
         .unwrap();
 
-    store
-        .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
-            id: None,
-            scope: symphony_core::permissions::PermissionScopeLevel::Workspace,
-            workspace_id: Some(ws.id),
-            matcher: symphony_core::permissions::PermissionMatcher::Shell {
-                pattern: "*".into(),
-            },
-            decision: symphony_core::permissions::PermissionDecision::Allow,
-            description: Some("Allow mock shell commands in test".into()),
-        })
-        .unwrap();
-
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(8192),
@@ -3159,11 +3066,11 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         workspace: ws,
         worktree_path: dir.path().display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(100),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
 
@@ -3205,20 +3112,17 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
                 success: false,
                 output_preview,
                 ..
-            } if tool_name == "run_shell" && output_preview.contains("Aborted because parent agent turn failed")
+            } if tool_name == "web" && output_preview.contains("Aborted because parent agent turn failed")
         )),
         "expected failed BackgroundJobCompleted event for aborted background job"
     );
 
     let bundle = store.get_goal_bundle(goal.id).unwrap().unwrap();
     assert!(
-        bundle
-            .tool_invocations
-            .iter()
-            .any(|t| t.tool_name == "run_shell"
-                && !t.success
-                && t.output_preview
-                    .contains("Aborted because parent agent turn failed")),
+        bundle.tool_invocations.iter().any(|t| t.tool_name == "web"
+            && !t.success
+            && t.output_preview
+                .contains("Aborted because parent agent turn failed")),
         "expected persisted failed tool_invocation row for aborted background job"
     );
 }
@@ -3653,11 +3557,11 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         workspace: ws,
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
-        trust_profile_override: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
     };
 
@@ -6578,7 +6482,6 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
     assert!(!tools.iter().any(|t| t == "list_dir"));
     assert!(!tools.iter().any(|t| t == "find_files"));
     assert!(!tools.iter().any(|t| t == "grep_search"));
-    assert!(!tools.iter().any(|t| t == "run_shell"));
     assert!(!tools.iter().any(|t| t == "git"));
     assert!(!tools.iter().any(|t| t == "manage_goal"));
     assert!(!tools.iter().any(|t| t == "mcp__demo__ping"));
@@ -7677,10 +7580,6 @@ Follow the workspace security audit checklist.
     let snap1 = turn1_snapshots[0];
     assert_eq!(snap1.mode, "plan");
     assert!(snap1.tools.iter().any(|t| t.name == "files"));
-    assert!(
-        !snap1.tools.iter().any(|t| t.name == "run_shell"),
-        "Plan mode should not load run_shell"
-    );
     let custom_skill = snap1
         .skills
         .iter()
@@ -7763,10 +7662,7 @@ Follow the workspace security audit checklist.
         .collect();
     assert_eq!(turn3_snapshots.len(), 1);
     assert_eq!(turn3_snapshots[0].mode, "agent");
-    assert!(turn3_snapshots[0]
-        .tools
-        .iter()
-        .any(|t| t.name == "run_shell"));
+    assert!(turn3_snapshots[0].tools.iter().any(|t| t.name == "file"));
 
     let persisted_snapshots: Vec<_> = store
         .list_tool_invocations_for_goal(goal.id)
@@ -7963,14 +7859,6 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             _wt: String,
             _o: String,
         ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
-            unimplemented!()
-        }
-        fn run_verification(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _c: Option<String>,
-        ) -> BoxFuture<'_, Result<VerificationReport>> {
             unimplemented!()
         }
         fn execute_tool(

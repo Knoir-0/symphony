@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saf_tools_allow_file_mutations_without_code_exec_and_block_shell_and_git() {
+    async fn saf_tools_allow_file_mutations_without_code_exec_and_block_unsupported_tools() {
         assert!(is_saf_tree_uri(
             "content://com.android.externalstorage.documents/tree/primary%3ANotes"
         ));
@@ -337,13 +337,7 @@ mod tests {
         assert!(del_out.success, "delete failed: {}", del_out.output);
         assert_eq!(del_out.modified_files, vec!["journal/2026.md"]);
 
-        // Shell and git remain strictly blocked
-        let shell_out =
-            execute_exec_tool(&manifest, uri, uri, "run_shell", &json!({"command": "ls"}))
-                .await
-                .unwrap();
-        assert!(!shell_out.success);
-
+        // Unsupported tools remain strictly blocked
         let git_out = execute_exec_tool(&manifest, uri, uri, "git", &json!({"action": "status"}))
             .await
             .unwrap();

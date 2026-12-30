@@ -18,7 +18,6 @@ pub enum ToolCategory {
     Filesystem,
     Search,
     Edit,
-    Shell,
     Git,
     Web,
     Skills,
@@ -593,30 +592,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
             permissions: vec![ToolPermission::Read],
             read_only: true,
-            requires_code_exec: true,
-            enabled: true,
-            mcp_server: None,
-            custom_tool_path: None,
-        },
-        ToolDefinition {
-            name: "run_shell".into(),
-            description: "Execute bounded workspace shell commands (builds, tests, linters, scripts; prefer files/file for file ops; git is disabled). Long commands may detach and return a job_id.".into(),
-            category: ToolCategory::Shell,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["command"],
-                "properties": {
-                    "command": { "type": "string", "description": "Shell command to execute." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 60, max 300)." },
-                    "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id so you can continue working." }
-                }
-            }),
-            permissions: vec![
-                ToolPermission::Write,
-                ToolPermission::Execute,
-                ToolPermission::Delete,
-            ],
-            read_only: false,
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,

@@ -135,7 +135,7 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     domain: "custom",
     description:
       "Structured review pass checking architecture, edge cases, and test coverage.",
-    recommendedTools: "file, files, run_shell",
+    recommendedTools: "file, files",
     autoMatch: "code review, pull request, diff",
     instructions: `# Code Review Workflow
 
@@ -149,13 +149,13 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     domain: "custom",
     description:
       "Reproduce failures, isolate root cause, and verify a minimal surgical fix.",
-    recommendedTools: "files, file, run_shell",
+    recommendedTools: "files, file",
     autoMatch: "debug, bug, regression, crash",
     instructions: `# Debug Triage
 
-1. Reproduce the failure with the narrowest possible command via \`run_shell\`.
-2. Trace the failing call path using \`files\` (\`action: "grep"\`) and \`file\`.
-3. Apply the smallest surgical fix and re-run verification.`,
+1. Identify the failing code path using \`files\` (\`action: "grep"\`) and \`file\`.
+2. Isolate the root cause and trace all affected callers.
+3. Apply the smallest surgical fix.`,
   },
   {
     name: "docs-and-release-sync",
@@ -163,7 +163,7 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     domain: "custom",
     description:
       "Keep README, design docs, and release notes aligned with recent changes.",
-    recommendedTools: "file, files, run_shell",
+    recommendedTools: "file, files",
     autoMatch: "docs, readme, changelog, release notes",
     instructions: `# Docs & Release Sync
 
@@ -178,15 +178,14 @@ function createEmptyPlaybookDraft(domain = "custom"): PlaybookDraft {
     name: "",
     domain,
     description: "",
-    recommendedTools: "files, file, run_shell",
+    recommendedTools: "files, file",
     autoMatch: "",
     detectFiles: [],
     minModelTier: null,
     instructions: `# Workflow
 
 1. Inspect the relevant files using \`files\` (\`action: "grep"\`) and \`file\` (\`action: "read"\`).
-2. Apply minimal, surgical edits using \`file\` (\`action: "edit"\`).
-3. Verify tests and linters with \`run_shell\`.`,
+2. Apply minimal, surgical edits using \`file\` (\`action: "edit"\`).`,
   };
 }
 
@@ -1837,7 +1836,7 @@ export function SkillsView({
                             recommendedTools: e.target.value,
                           }))
                         }
-                        placeholder="files, file, run_shell"
+                        placeholder="files, file"
                         className={monoInputClass}
                       />,
                       "playbook-draft-tools",

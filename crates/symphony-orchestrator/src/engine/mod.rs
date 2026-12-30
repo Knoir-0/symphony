@@ -17,8 +17,7 @@ use symphony_core::domain::{NodeId, RegisteredWorkspace};
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::{
-    ApplyChangesResult, ToolExecutionOutput, VerificationReport, WorkspaceFileContent,
-    WorkspaceSnapshot,
+    ApplyChangesResult, ToolExecutionOutput, WorkspaceFileContent, WorkspaceSnapshot,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use uuid::Uuid;
@@ -205,21 +204,8 @@ pub trait WorkspaceExecPort: Send + Sync {
         })
     }
 
-    fn run_verification(
-        &self,
-        _workspace: RegisteredWorkspace,
-        _worktree_path: String,
-        _command_override: Option<String>,
-    ) -> BoxFuture<'_, Result<VerificationReport>> {
-        Box::pin(async {
-            Err(SymphonyError::Exec(
-                "run_verification is not implemented on this WorkspaceExecPort".into(),
-            ))
-        })
-    }
-
-    /// Executes a named built-in agent tool (`files`, `file`, `run_shell`, `git`, etc.)
-    /// `git`, `web`, etc.) inside the workspace.
+    /// Executes a named built-in agent tool (`files`, `file`, `web`, etc.)
+    /// inside the workspace.
     fn execute_tool(
         &self,
         _workspace: RegisteredWorkspace,
@@ -258,7 +244,6 @@ impl WorktreeWriteLockExecPort {
         let (canon_name, canon_args) =
             symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
         match canon_name.as_str() {
-            "run_shell" => true,
             "file" => !matches!(
                 canon_args.get("action").and_then(serde_json::Value::as_str),
                 Some("read")
@@ -294,16 +279,6 @@ impl WorkspaceExecPort for WorktreeWriteLockExecPort {
     ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
         self.inner
             .apply_coder_output(workspace, worktree_path, raw_output)
-    }
-
-    fn run_verification(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        command_override: Option<String>,
-    ) -> BoxFuture<'_, Result<VerificationReport>> {
-        self.inner
-            .run_verification(workspace, worktree_path, command_override)
     }
 
     fn execute_tool(

@@ -1023,11 +1023,12 @@ mod tests {
                 id: None,
                 scope: PermissionScopeLevel::Global,
                 workspace_id: None,
-                matcher: PermissionMatcher::Shell {
-                    pattern: "cargo test *".into(),
+                matcher: PermissionMatcher::Web {
+                    actions: vec![crate::permissions::WebAction::Fetch],
+                    domain_glob: Some("docs.rs".into()),
                 },
                 decision: PermissionDecision::Allow,
-                description: Some("Allow cargo test globally".into()),
+                description: Some("Allow docs.rs globally".into()),
             })
             .unwrap();
 
@@ -1036,8 +1037,9 @@ mod tests {
                 id: None,
                 scope: PermissionScopeLevel::Workspace,
                 workspace_id: Some(ws.id),
-                matcher: PermissionMatcher::Shell {
-                    pattern: "npm run lint *".into(),
+                matcher: PermissionMatcher::File {
+                    actions: vec![crate::permissions::FileAction::Delete],
+                    glob: "tmp/**".into(),
                 },
                 decision: PermissionDecision::Allow,
                 description: None,
@@ -1063,12 +1065,13 @@ mod tests {
                 goal.id,
                 &PermissionApprovalInput {
                     call_id: "call_1".into(),
-                    tool_name: "run_shell".into(),
-                    arguments: json!({"command": "git push origin main"}),
-                    summary: "run_shell: git push origin main".into(),
+                    tool_name: "web".into(),
+                    arguments: json!({"action": "fetch", "url": "https://example.com"}),
+                    summary: "web fetch: https://example.com".into(),
                     reason: "requires approval".into(),
-                    suggested_rule: Some(PermissionMatcher::Shell {
-                        pattern: "git push *".into(),
+                    suggested_rule: Some(PermissionMatcher::Web {
+                        actions: vec![crate::permissions::WebAction::Fetch],
+                        domain_glob: Some("example.com".into()),
                     }),
                 },
             )
@@ -1151,9 +1154,9 @@ mod tests {
                 goal.id,
                 &PermissionApprovalInput {
                     call_id: "call_1".into(),
-                    tool_name: "run_shell".into(),
-                    arguments: serde_json::json!({ "command": "echo hi" }),
-                    summary: "run_shell: echo hi".into(),
+                    tool_name: "web".into(),
+                    arguments: serde_json::json!({ "action": "fetch", "url": "https://a.example" }),
+                    summary: "web fetch: https://a.example".into(),
                     reason: "needs approval".into(),
                     suggested_rule: None,
                 },
@@ -1164,9 +1167,9 @@ mod tests {
                 goal.id,
                 &PermissionApprovalInput {
                     call_id: "call_2".into(),
-                    tool_name: "run_shell".into(),
-                    arguments: serde_json::json!({ "command": "echo bye" }),
-                    summary: "run_shell: echo bye".into(),
+                    tool_name: "web".into(),
+                    arguments: serde_json::json!({ "action": "fetch", "url": "https://b.example" }),
+                    summary: "web fetch: https://b.example".into(),
                     reason: "needs approval".into(),
                     suggested_rule: None,
                 },
@@ -1212,11 +1215,12 @@ mod tests {
                 id: None,
                 scope: PermissionScopeLevel::Workspace,
                 workspace_id: Some(ws.id),
-                matcher: PermissionMatcher::Shell {
-                    pattern: "cargo test *".into(),
+                matcher: PermissionMatcher::File {
+                    actions: vec![crate::permissions::FileAction::Delete],
+                    glob: "tmp/**".into(),
                 },
                 decision: PermissionDecision::Allow,
-                description: Some("Allow cargo test".into()),
+                description: Some("Allow deleting tmp files".into()),
             })
             .unwrap();
         store_a
@@ -1227,8 +1231,9 @@ mod tests {
                 id: None,
                 scope: PermissionScopeLevel::Global,
                 workspace_id: None,
-                matcher: PermissionMatcher::Shell {
-                    pattern: "git status*".into(),
+                matcher: PermissionMatcher::Web {
+                    actions: vec![crate::permissions::WebAction::Search],
+                    domain_glob: None,
                 },
                 decision: PermissionDecision::Allow,
                 description: None,

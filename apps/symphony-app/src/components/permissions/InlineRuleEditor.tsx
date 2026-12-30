@@ -16,7 +16,7 @@ import {
   useAndroidBackHandler,
 } from "../../hooks/useAndroidBackHandler";
 
-type RuleDomain = "shell" | "file" | "web" | "mcp";
+type RuleDomain = "file" | "web" | "mcp";
 
 const FILE_ACTIONS: FileAction[] = [
   "read",
@@ -30,14 +30,6 @@ const FILE_ACTIONS: FileAction[] = [
 
 const WEB_ACTIONS: WebAction[] = ["search", "fetch"];
 
-const SHELL_PRESETS = [
-  "cargo clippy *",
-  "npm run *",
-  "pytest *",
-  "docker compose *",
-  "curl https://docs.rs/*",
-];
-
 export const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
   allow: "bg-emerald-500/15 border-emerald-400/35 text-emerald-300",
   ask: "bg-amber-500/15 border-amber-400/35 text-amber-300",
@@ -45,12 +37,7 @@ export const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
 };
 
 function isEditableDomain(kind: PermissionMatcher["kind"]): kind is RuleDomain {
-  return (
-    kind === "shell" ||
-    kind === "file" ||
-    kind === "web" ||
-    kind === "mcp"
-  );
+  return kind === "file" || kind === "web" || kind === "mcp";
 }
 
 export interface InlineRuleEditorProps {
@@ -97,12 +84,9 @@ export function InlineRuleEditor({
   const [domain, setDomain] = useState<RuleDomain>(() =>
     initialMatcher && isEditableDomain(initialMatcher.kind)
       ? initialMatcher.kind
-      : "shell",
+      : "file",
   );
 
-  const [shellPattern, setShellPattern] = useState<string>(() =>
-    initialMatcher?.kind === "shell" ? initialMatcher.pattern : "cargo test *",
-  );
   const [fileActions, setFileActions] = useState<FileAction[]>(() =>
     initialMatcher?.kind === "file"
       ? [...initialMatcher.actions]
@@ -166,11 +150,6 @@ export function InlineRuleEditor({
       return initialMatcher;
     }
     switch (domain) {
-      case "shell": {
-        const pat = shellPattern.trim();
-        if (!pat) return null;
-        return { kind: "shell", pattern: pat };
-      }
       case "file": {
         const glob = fileGlob.trim();
         if (!glob) return null;
@@ -193,7 +172,6 @@ export function InlineRuleEditor({
     preserveMatcher,
     initialMatcher,
     domain,
-    shellPattern,
     fileActions,
     fileGlob,
     webActions,
@@ -339,7 +317,6 @@ export function InlineRuleEditor({
               value={domain}
               onChange={(v) => setDomain(v as RuleDomain)}
               options={[
-                { value: "shell", label: "Shell" },
                 { value: "file", label: "File" },
                 { value: "web", label: "Web" },
                 { value: "mcp", label: "MCP" },
@@ -372,34 +349,6 @@ export function InlineRuleEditor({
       </div>
 
       {/* Domain-Specific Fields */}
-      {!preserveMatcher && domain === "shell" && (
-        <div className="space-y-2">
-          <label className="block text-[0.6875rem] font-medium text-zinc-400">
-            Command pattern (trailing <code className="font-mono">*</code>{" "}
-            matches arguments)
-          </label>
-          <input
-            type="text"
-            value={shellPattern}
-            onChange={(e) => setShellPattern(e.target.value)}
-            placeholder="cargo test *"
-            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500/30"
-          />
-          <div className="flex flex-wrap gap-1.5">
-            {SHELL_PRESETS.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setShellPattern(preset)}
-                className="rounded-full border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[0.625rem] text-zinc-400 hover:text-zinc-200 transition"
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {!preserveMatcher && domain === "file" && (
         <div className="space-y-2.5">
           <div className="space-y-1">

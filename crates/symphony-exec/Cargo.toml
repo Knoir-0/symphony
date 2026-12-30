@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Git worktree manager and sandboxed file/shell/test tools for authorized Code Exec hosts."
+description = "Scoped file tools, sandboxed JS custom tools, and isolated internal checkpoints for authorized Code Exec hosts."
 
 [dependencies]
 symphony-core.workspace = true
@@ -19,9 +19,6 @@ boa_engine.workspace = true
 ignore.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
