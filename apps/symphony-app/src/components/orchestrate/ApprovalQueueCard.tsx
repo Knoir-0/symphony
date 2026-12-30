@@ -22,6 +22,10 @@ export function formatPermissionMatcher(matcher: PermissionMatcher): string {
         matcher.actions.length > 0 ? matcher.actions.join(",") : "*";
       return `file(${actions}: ${matcher.glob})`;
     }
+    case "command": {
+      const parts = [matcher.program, ...matcher.args_prefix].filter(Boolean);
+      return `command(${parts.join(" ")} *)`;
+    }
     case "git": {
       const actions =
         matcher.actions.length > 0 ? matcher.actions.join(",") : "*";
@@ -57,6 +61,12 @@ export function formatPermissionMatcher(matcher: PermissionMatcher): string {
 
 function formatApprovalDetail(approval: PermissionApproval): string {
   const args = approval.arguments ?? {};
+  if (approval.tool_name === "run_command" && Array.isArray(args.argv)) {
+    const tokens = args.argv.filter((v): v is string => typeof v === "string");
+    if (tokens.length > 0) {
+      return tokens.join(" ");
+    }
+  }
   if (approval.tool_name === "file") {
     const action = typeof args.action === "string" ? args.action : "op";
     const path = typeof args.path === "string" ? args.path : "";
@@ -108,6 +118,19 @@ export function ApprovalQueueCard({
   const current = pending[0];
   const isWorking = busy || submittingId === current.id;
   const detail = formatApprovalDetail(current);
+  const currentArgs = current.arguments ?? {};
+  const commandArgv =
+    current.tool_name === "run_command" && Array.isArray(currentArgs.argv)
+      ? currentArgs.argv.filter((v): v is string => typeof v === "string")
+      : null;
+  const commandCwd =
+    typeof currentArgs.cwd === "string" && currentArgs.cwd.trim()
+      ? currentArgs.cwd.trim()
+      : ".";
+  const commandTimeout =
+    typeof currentArgs.timeout_secs === "number"
+      ? currentArgs.timeout_secs
+      : null;
   const suggestedText = current.suggested_rule
     ? formatPermissionMatcher(current.suggested_rule)
     : null;
@@ -174,9 +197,42 @@ export function ApprovalQueueCard({
         </div>
 
         <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 overflow-x-auto">
-          <code className="text-xs font-mono text-zinc-100 whitespace-pre-wrap break-all">
-            {detail}
-          </code>
+          {commandArgv && commandArgv.length > 0 ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {commandArgv.map((tok, idx) => (
+                  <span
+                    key={`${idx}-${tok}`}
+                    className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs break-all ${
+                      idx === 0
+                        ? "border-violet-400/40 bg-violet-500/15 text-violet-200 font-semibold"
+                        : "border-zinc-800 bg-zinc-900 text-zinc-100"
+                    }`}
+                  >
+                    {tok}
+                  </span>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1.5 border-t border-zinc-800/80 text-[0.6875rem] font-mono text-zinc-400">
+                <span>
+                  cwd: <span className="text-zinc-200">{commandCwd}</span>
+                </span>
+                {commandTimeout !== null && (
+                  <span>
+                    timeout:{" "}
+                    <span className="text-zinc-200">{commandTimeout}s</span>
+                  </span>
+                )}
+                <span>
+                  shell: <span className="text-zinc-200">none (argv)</span>
+                </span>
+              </div>
+            </div>
+          ) : (
+            <code className="text-xs font-mono text-zinc-100 whitespace-pre-wrap break-all">
+              {detail}
+            </code>
+          )}
         </div>
 
         <div className="space-y-1 text-[0.6875rem]">

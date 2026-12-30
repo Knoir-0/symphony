@@ -50,7 +50,10 @@ pub(super) fn is_background_eligible(
         return false;
     }
     let (canon_name, _) = symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
-    matches!(canon_name.as_str(), "delegate_subtasks" | "web") || canon_name.starts_with("mcp__")
+    matches!(
+        canon_name.as_str(),
+        "run_command" | "delegate_subtasks" | "web"
+    ) || canon_name.starts_with("mcp__")
 }
 
 pub(super) fn extract_background_flag(arguments: &Value) -> bool {
@@ -538,8 +541,7 @@ impl Drop for BackgroundJobManager {
     }
 }
 
-/// Builds a `'static` future for any background-eligible tool (`delegate_subtasks`, `web`, `mcp__*`).
-/// `mcp__*`, `web`).
+/// Builds a `'static` future for any background-eligible tool (`run_command`, `delegate_subtasks`, `web`, `mcp__*`).
 pub(super) fn build_backgroundable_tool_future(
     config: &AgentLoopConfig,
     call: &ToolCallRequest,
@@ -599,7 +601,7 @@ pub(super) fn build_backgroundable_tool_future(
         }));
     }
 
-    // Built-in exec_port backgroundable tools (`web`).
+    // Built-in exec_port backgroundable tools (`run_command`, `web`).
     let exec_clone = Arc::clone(exec_port);
     let workspace = config.workspace.clone();
     let worktree_path = config.worktree_path.clone();

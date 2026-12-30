@@ -530,8 +530,8 @@ where
         allowed_permissions: None,
     });
     role_tools.retain(|t| t.category != ToolCategory::Git);
-    if is_android_hosted {
-        role_tools.retain(|t| t.category != ToolCategory::Mcp);
+    if is_android_hosted || symphony_exec::is_saf_tree_uri(&config.workspace.root_path) {
+        role_tools.retain(|t| !matches!(t.category, ToolCategory::Mcp | ToolCategory::Command));
     }
     role_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
@@ -583,9 +583,14 @@ where
         .iter()
         .any(|name| is_background_eligible(name, &Value::Null, true, 0))
     {
-        enriched_system.push_str(
-            "\n\nBackground Tool Execution: Long-running tools (`delegate_subtasks`, `web`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes.",
-        );
+        let bg_list = if allowed_tool_names.contains("run_command") {
+            "`run_command`, `delegate_subtasks`, `web`, `mcp__*`"
+        } else {
+            "`delegate_subtasks`, `web`, `mcp__*`"
+        };
+        enriched_system.push_str(&format!(
+            "\n\nBackground Tool Execution: Long-running tools ({bg_list}) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes."
+        ));
     }
 
     if permission_policy.interactive && config.task_id.is_none() {

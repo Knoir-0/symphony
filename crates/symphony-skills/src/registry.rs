@@ -18,6 +18,7 @@ pub enum ToolCategory {
     Filesystem,
     Search,
     Edit,
+    Command,
     Git,
     Web,
     Skills,
@@ -592,6 +593,41 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
             permissions: vec![ToolPermission::Read],
             read_only: true,
+            requires_code_exec: true,
+            enabled: true,
+            mcp_server: None,
+            custom_tool_path: None,
+        },
+        ToolDefinition {
+            name: "run_command".into(),
+            description: "Run a build/test command or workspace script directly via argv without a shell (no pipes, chaining, or globs). Accepts bare PATH binaries (e.g. [\"cargo\", \"test\"]) or workspace-relative executables (e.g. [\"./scripts/check.sh\", \"--fast\"]). Shells and git are blocked; use `file`/`files` for file ops and diff/snapshot/revert. Slow commands auto-detach to a background job.".into(),
+            category: ToolCategory::Command,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["argv"],
+                "properties": {
+                    "argv": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" },
+                        "description": "Program followed by literal arguments, executed directly without a shell (e.g. [\"cargo\", \"test\", \"-p\", \"symphony-core\"])."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional workspace-relative working directory (default '.')."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Optional wall-clock timeout in seconds (1-300, default 60)."
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": "If true, immediately detach into a background job and return a job_id."
+                    }
+                }
+            }),
+            permissions: vec![ToolPermission::Execute],
+            read_only: false,
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,

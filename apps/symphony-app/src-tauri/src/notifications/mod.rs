@@ -1130,6 +1130,12 @@ fn map_approval_resolution(status: PermissionApprovalStatus) -> NotificationReso
 
 fn extract_command_preview(args: &serde_json::Value) -> Option<String> {
     let obj = args.as_object()?;
+    if let Some(arr) = obj.get("argv").and_then(|v| v.as_array()) {
+        let joined: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+        if !joined.is_empty() {
+            return Some(truncate_preview(&joined.join(" "), 240));
+        }
+    }
     for key in ["command", "cmd", "script", "path", "url"] {
         if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
             let trimmed = s.trim();

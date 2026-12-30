@@ -608,6 +608,15 @@ pub async fn execute_exec_tool_with_checkpoint_store(
                 ))),
             }
         }
+        "run_command" => {
+            return Ok(crate::command::execute_run_command_tool(
+                host_manifest,
+                workspace_root,
+                worktree_root,
+                canon_args,
+            )
+            .await);
+        }
         other => {
             return Ok(ToolExecutionOutput::err(
                 other,

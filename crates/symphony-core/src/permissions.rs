@@ -201,6 +201,12 @@ pub enum PermissionMatcher {
         #[serde(default)]
         actions: Vec<OrchestrationAction>,
     },
+    /// Matches direct-argv command execution (`program` exact match + optional leading `args_prefix` tokens).
+    Command {
+        program: String,
+        #[serde(default)]
+        args_prefix: Vec<String>,
+    },
     /// Catch-all matcher for simple named tools (e.g. `"load_skill"`).
     Tool { name: String },
 }
@@ -287,6 +293,17 @@ impl fmt::Display for PermissionMatcher {
                 };
                 write!(f, "orchestration({list})")
             }
+            Self::Command {
+                program,
+                args_prefix,
+            } => {
+                let norm = normalize_command_program(program);
+                if args_prefix.is_empty() {
+                    write!(f, "command({norm} *)")
+                } else {
+                    write!(f, "command({norm} {} *)", args_prefix.join(" "))
+                }
+            }
             Self::Tool { name } => write!(f, "tool({name})"),
         }
     }
@@ -363,6 +380,22 @@ impl PermissionMatcher {
             }
             (Self::Orchestration { actions }, ToolInvocation::Orchestration { action }) => {
                 actions.is_empty() || actions.contains(action)
+            }
+            (
+                Self::Command {
+                    program,
+                    args_prefix,
+                },
+                ToolInvocation::Command { argv },
+            ) => {
+                let Some(inv_prog) = argv.first() else {
+                    return false;
+                };
+                if normalize_command_program(program) != normalize_command_program(inv_prog) {
+                    return false;
+                }
+                let inv_args = &argv[1..];
+                inv_args.len() >= args_prefix.len() && inv_args[..args_prefix.len()] == *args_prefix
             }
             (Self::Tool { name }, ToolInvocation::Tool { name: inv_name }) => {
                 wildcard_matches(name, inv_name)
@@ -525,6 +558,9 @@ pub enum ToolInvocation {
     },
     Orchestration {
         action: OrchestrationAction,
+    },
+    Command {
+        argv: Vec<String>,
     },
     Tool {
         name: String,
@@ -775,6 +811,13 @@ impl PermissionPolicy {
                     != PermissionDecision::Deny
             }
             "git" | "git_read" | "git_commit" | "git_remote" => false,
+            "run_command" => {
+                self.evaluate(&ToolInvocation::Command {
+                    argv: vec!["cargo".into(), "test".into()],
+                })
+                .decision
+                    != PermissionDecision::Deny
+            }
             "web" => {
                 self.evaluate(&ToolInvocation::Web {
                     action: WebAction::Search,
@@ -851,8 +894,170 @@ pub fn hard_safety_deny(invocation: &ToolInvocation) -> Option<String> {
             "external git operations are disabled by hard sandbox policy; use the `file` tool with action 'diff', 'snapshot', or 'revert' to inspect, checkpoint, or undo edits"
                 .into(),
         ),
+        ToolInvocation::Command { argv } => hard_denied_command(argv),
         _ => None,
     }
+}
+
+/// Maximum number of arguments accepted by direct-`argv` command execution.
+pub const MAX_COMMAND_ARGV_LEN: usize = 256;
+
+/// Maximum combined UTF-8 byte length across all `argv` tokens.
+pub const MAX_COMMAND_ARGV_BYTES: usize = 32 * 1024;
+
+const HARD_DENIED_SHELL_BINARIES: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "csh",
+    "tcsh",
+    "ksh",
+    "ash",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "osascript",
+];
+
+const HARD_DENIED_WRAPPER_BINARIES: &[&str] = &[
+    "sudo",
+    "su",
+    "doas",
+    "env",
+    "xargs",
+    "nohup",
+    "chroot",
+    "launchctl",
+    "systemctl",
+    "pkexec",
+    "exec",
+];
+
+/// Normalizes a command `program` token while keeping bare `PATH` binaries distinct from
+/// workspace-relative executables (`"./gradlew"` stays `"./gradlew"`, `"scripts/check.sh"`
+/// normalizes to `"./scripts/check.sh"`, while `"cargo"` stays `"cargo"`).
+pub fn normalize_command_program(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.contains('/') {
+        return trimmed.to_string();
+    }
+    let mut rest = trimmed;
+    while let Some(stripped) = rest.strip_prefix("./") {
+        rest = stripped;
+    }
+    let rest = rest.trim_end_matches('/');
+    if rest.is_empty() {
+        ".".to_string()
+    } else {
+        format!("./{rest}")
+    }
+}
+
+/// Hard-safety validator for direct-`argv` command invocations, enforced in both
+/// `PermissionPolicy` and `symphony-exec` (defense-in-depth across local and mTLS RPC paths).
+pub fn hard_denied_command(argv: &[String]) -> Option<String> {
+    if argv.is_empty() {
+        return Some("command argv must contain at least a program name".into());
+    }
+    if argv.len() > MAX_COMMAND_ARGV_LEN {
+        return Some(format!(
+            "command argv exceeds maximum length of {MAX_COMMAND_ARGV_LEN} entries"
+        ));
+    }
+    let mut total_bytes = 0usize;
+    for tok in argv {
+        if tok.contains('\0') {
+            return Some("command argv cannot contain NUL bytes".into());
+        }
+        total_bytes = total_bytes.saturating_add(tok.len());
+        if total_bytes > MAX_COMMAND_ARGV_BYTES {
+            return Some(format!(
+                "command argv exceeds maximum size of {MAX_COMMAND_ARGV_BYTES} bytes"
+            ));
+        }
+    }
+
+    let raw_prog = argv[0].trim();
+    if raw_prog.is_empty() {
+        return Some("command program cannot be empty".into());
+    }
+    if raw_prog.contains('\\') {
+        return Some(format!(
+            "command program `{raw_prog}` cannot contain backslashes; use forward slashes for workspace-relative scripts"
+        ));
+    }
+    if raw_prog.starts_with('/') || raw_prog.starts_with('~') {
+        return Some(format!(
+            "absolute or home program path `{raw_prog}` is forbidden; use a bare PATH binary or a workspace-relative `./` path"
+        ));
+    }
+    let bytes = raw_prog.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Some(format!(
+            "drive-qualified program path `{raw_prog}` is forbidden"
+        ));
+    }
+
+    if raw_prog.contains('/') {
+        if raw_prog.ends_with('/') {
+            return Some(format!(
+                "command program `{raw_prog}` must refer to a file, not a directory"
+            ));
+        }
+        for seg in raw_prog.split('/') {
+            if seg == ".." {
+                return Some(format!(
+                    "command program `{raw_prog}` contains parent traversal `..` outside workspace"
+                ));
+            }
+            if seg == ".git" || seg == ".symphony" {
+                return Some(format!(
+                    "executing inside reserved metadata directory `{seg}` is forbidden"
+                ));
+            }
+        }
+    } else {
+        if raw_prog == "." || raw_prog == ".." {
+            return Some(format!("invalid command program `{raw_prog}`"));
+        }
+        if raw_prog.chars().any(char::is_whitespace) {
+            return Some(format!(
+                "command program `{raw_prog}` cannot contain whitespace; pass arguments as separate argv entries"
+            ));
+        }
+    }
+
+    let basename = raw_prog
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw_prog)
+        .to_ascii_lowercase();
+    let stem = basename
+        .strip_suffix(".exe")
+        .or_else(|| basename.strip_suffix(".cmd"))
+        .or_else(|| basename.strip_suffix(".bat"))
+        .unwrap_or(&basename);
+
+    if stem == "git" {
+        return Some(
+            "external git commands are disabled by hard safety policy; use the `file` tool with action 'diff', 'snapshot', or 'revert'"
+                .into(),
+        );
+    }
+    if HARD_DENIED_SHELL_BINARIES.contains(&stem) {
+        return Some(format!(
+            "shell binary `{stem}` is blocked by hard safety policy; invoke the target command or script directly via argv"
+        ));
+    }
+    if HARD_DENIED_WRAPPER_BINARIES.contains(&stem) {
+        return Some(format!(
+            "wrapper/privilege binary `{stem}` is blocked by hard safety policy"
+        ));
+    }
+
+    None
 }
 
 /// Rejects path traversal (`..`), absolute paths, and direct mutations of `.git`/`.symphony`.
@@ -935,6 +1140,9 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
         ToolInvocation::Orchestration {
             action: OrchestrationAction::ManageGoal,
         } => deny("manage_goal is not permitted in read-only Plan mode"),
+        ToolInvocation::Command { .. } => {
+            deny("command execution is not permitted in read-only Plan mode")
+        }
         ToolInvocation::Tool { .. } => allow("built-in utility tool allowed"),
         ToolInvocation::FileMove { .. } => {
             deny("file move is not permitted in read-only Plan mode")
@@ -988,6 +1196,13 @@ fn evaluate_agent_preset(
         },
         ToolInvocation::Memory { .. } => allow("memory tool allowed in Agent mode"),
         ToolInvocation::Orchestration { .. } => allow("orchestration tool allowed in Agent mode"),
+        ToolInvocation::Command { .. } => match trust_profile {
+            TrustProfile::Trusted => allow("command execution allowed by Trusted profile"),
+            TrustProfile::Strict | TrustProfile::StandardDev => ask(
+                "command execution requires user approval",
+                suggest_grant_rule(invocation),
+            ),
+        },
         ToolInvocation::Tool { .. } => allow("built-in utility tool allowed"),
         ToolInvocation::FileMove { .. } => match trust_profile {
             TrustProfile::Strict => ask(
@@ -1093,6 +1308,38 @@ pub fn suggest_grant_rule(invocation: &ToolInvocation) -> Option<PermissionMatch
         ToolInvocation::Orchestration { action } => Some(PermissionMatcher::Orchestration {
             actions: vec![*action],
         }),
+        ToolInvocation::Command { argv } => {
+            let prog = argv.first()?.trim();
+            if prog.is_empty() {
+                return None;
+            }
+            let norm_prog = normalize_command_program(prog);
+            let is_clean_token = |s: &str| {
+                !s.is_empty()
+                    && s.len() <= 40
+                    && !s.starts_with('-')
+                    && !s.contains('/')
+                    && !s.contains('\\')
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+            };
+            let is_script_runner =
+                matches!(norm_prog.as_str(), "npm" | "pnpm" | "yarn" | "bun" | "mise");
+            let args_prefix = if is_script_runner
+                && argv.get(1).map(String::as_str) == Some("run")
+                && argv.get(2).is_some_and(|s| is_clean_token(s))
+            {
+                vec!["run".to_string(), argv[2].clone()]
+            } else if let Some(sub) = argv.get(1).filter(|s| is_clean_token(s)) {
+                vec![sub.clone()]
+            } else {
+                Vec::new()
+            };
+            Some(PermissionMatcher::Command {
+                program: norm_prog,
+                args_prefix,
+            })
+        }
         ToolInvocation::Tool { name } => Some(PermissionMatcher::Tool { name: name.clone() }),
     }
 }
@@ -1424,5 +1671,138 @@ mod tests {
             trusted_with_deny.evaluate(&file_del).decision,
             PermissionDecision::Deny
         );
+    }
+
+    #[test]
+    fn command_matcher_normalizes_programs_and_matches_token_prefixes() {
+        let cargo_test = PermissionMatcher::Command {
+            program: "cargo".into(),
+            args_prefix: vec!["test".into()],
+        };
+        assert_eq!(cargo_test.to_string(), "command(cargo test *)");
+        assert!(cargo_test.matches(&ToolInvocation::Command {
+            argv: vec!["cargo".into(), "test".into(), "-p".into(), "core".into()],
+        }));
+        assert!(!cargo_test.matches(&ToolInvocation::Command {
+            argv: vec!["cargo".into(), "testing".into()],
+        }));
+        assert!(!cargo_test.matches(&ToolInvocation::Command {
+            argv: vec!["cargo".into()],
+        }));
+
+        // Bare binary stays distinct from workspace-relative script; ./ and subpaths normalize identically.
+        let ws_script = PermissionMatcher::Command {
+            program: "scripts/check.sh".into(),
+            args_prefix: vec![],
+        };
+        assert_eq!(ws_script.to_string(), "command(./scripts/check.sh *)");
+        assert!(ws_script.matches(&ToolInvocation::Command {
+            argv: vec!["./scripts/check.sh".into(), "--fast".into()],
+        }));
+        assert!(!ws_script.matches(&ToolInvocation::Command {
+            argv: vec!["check.sh".into()],
+        }));
+
+        let bare_gradle = PermissionMatcher::Command {
+            program: "gradlew".into(),
+            args_prefix: vec![],
+        };
+        assert!(!bare_gradle.matches(&ToolInvocation::Command {
+            argv: vec!["./gradlew".into(), "test".into()],
+        }));
+    }
+
+    #[test]
+    fn command_hard_safety_and_trust_profiles_work_as_designed() {
+        let strict = PermissionPolicy::from_preset(PolicyPreset::Agent);
+        let standard = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(TrustProfile::StandardDev);
+        let trusted = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(TrustProfile::Trusted);
+        let plan_trusted = PermissionPolicy::from_preset(PolicyPreset::Plan)
+            .with_trust_profile(TrustProfile::Trusted);
+        let subagent = PermissionPolicy::from_preset(PolicyPreset::Subagent {
+            allow_writes: true,
+            owned_files: vec!["src/lib.rs".into()],
+        });
+
+        let cargo_test = ToolInvocation::Command {
+            argv: vec![
+                "cargo".into(),
+                "test".into(),
+                "-p".into(),
+                "symphony-core".into(),
+            ],
+        };
+        let npm_build = ToolInvocation::Command {
+            argv: vec!["npm".into(), "run".into(), "build".into()],
+        };
+
+        // Strict & StandardDev ask; Trusted allows; Plan & Subagent deny.
+        let strict_eval = strict.evaluate(&cargo_test);
+        assert_eq!(strict_eval.decision, PermissionDecision::Ask);
+        assert_eq!(
+            strict_eval.suggested_rule,
+            Some(PermissionMatcher::Command {
+                program: "cargo".into(),
+                args_prefix: vec!["test".into()],
+            })
+        );
+        assert_eq!(
+            standard.evaluate(&cargo_test).decision,
+            PermissionDecision::Ask
+        );
+        assert_eq!(
+            trusted.evaluate(&cargo_test).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            plan_trusted.evaluate(&cargo_test).decision,
+            PermissionDecision::Deny
+        );
+        assert_eq!(
+            subagent.evaluate(&cargo_test).decision,
+            PermissionDecision::Deny
+        );
+
+        // Script runner suggestion captures `run <script>`.
+        assert_eq!(
+            strict.evaluate(&npm_build).suggested_rule,
+            Some(PermissionMatcher::Command {
+                program: "npm".into(),
+                args_prefix: vec!["run".into(), "build".into()],
+            })
+        );
+
+        // Hard safety blocks shells, wrappers, git, absolute paths, traversal, and whitespace in program even under Trusted + Allow rule.
+        let allow_bash = make_rule(
+            PermissionScopeLevel::Workspace,
+            PermissionMatcher::Command {
+                program: "bash".into(),
+                args_prefix: vec![],
+            },
+            PermissionDecision::Allow,
+        );
+        let trusted_with_rule = trusted.with_rules(vec![], vec![allow_bash], vec![]);
+        for blocked in [
+            vec!["bash", "-c", "echo hi"],
+            vec!["sh", "script.sh"],
+            vec!["git", "status"],
+            vec!["sudo", "cargo", "test"],
+            vec!["env", "cargo", "test"],
+            vec!["/usr/bin/cargo", "test"],
+            vec!["../outside.sh"],
+            vec![".git/hooks/pre-commit"],
+            vec!["cargo test"],
+        ] {
+            let inv = ToolInvocation::Command {
+                argv: blocked.into_iter().map(String::from).collect(),
+            };
+            assert_eq!(
+                trusted_with_rule.evaluate(&inv).decision,
+                PermissionDecision::Deny,
+                "expected hard deny for {inv:?}"
+            );
+        }
     }
 }

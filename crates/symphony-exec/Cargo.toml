@@ -20,5 +20,8 @@ ignore.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

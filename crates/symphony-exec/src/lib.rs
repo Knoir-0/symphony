@@ -3,6 +3,7 @@
 
 pub mod agent_tools;
 pub mod checkpoints;
+pub mod command;
 pub mod ingest;
 pub mod js_runtime;
 pub mod runner;
@@ -26,6 +27,10 @@ pub use checkpoints::{
     validate_confined_checkpoint_path, worktree_checkpoint_store_dir, CheckpointFileStat,
     CreateCheckpointCommitRequest, CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome,
     RevertFileOutcome, ScratchSnapshotInfo, UndoTargetCommit, MAX_BASELINE_FILE_BYTES,
+};
+pub use command::{
+    build_sanitized_env, run_confined_command, CommandRunOutput, CommandRunRequest,
+    DEFAULT_COMMAND_TIMEOUT_SECS, MAX_COMMAND_STREAM_BYTES, MAX_COMMAND_TIMEOUT_SECS,
 };
 pub use ingest::truncate_head_tail;
 pub use js_runtime::{

@@ -84,11 +84,12 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Strict",
     tag: "Default",
     tagline:
-      "Ask before deletes, web, and MCP tools. External git is always blocked.",
+      "Ask before commands, deletes, web, and MCP tools. Shells and external git are always blocked.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "ask" },
-      { domain: "External git (CLI & tools)", decision: "deny" },
+      { domain: "Commands (argv)", decision: "ask" },
+      { domain: "Shells & external git", decision: "deny" },
       { domain: "Web search", decision: "ask" },
       { domain: "Web fetch & MCP tools", decision: "ask" },
     ],
@@ -98,11 +99,12 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Standard Dev",
     tag: "Low friction",
     tagline:
-      "Auto-allows workspace refactoring and web search. External git stays blocked.",
+      "Auto-allows workspace refactoring and web search. Commands ask once until saved.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "allow" },
-      { domain: "External git (CLI & tools)", decision: "deny" },
+      { domain: "Commands (argv)", decision: "ask" },
+      { domain: "Shells & external git", decision: "deny" },
       { domain: "Web search", decision: "allow" },
       { domain: "Web fetch & MCP tools", decision: "ask" },
     ],
@@ -112,11 +114,12 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Trusted",
     tag: "High autonomy",
     tagline:
-      "Auto-allows workspace files, web, and MCP. External git and hard-safety blocks still apply.",
+      "Auto-allows workspace files, argv commands, web, and MCP. Hard-safety blocks still apply.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "allow" },
-      { domain: "External git (CLI & tools)", decision: "deny" },
+      { domain: "Commands (argv)", decision: "allow" },
+      { domain: "Shells & external git", decision: "deny" },
       { domain: "Web search", decision: "allow" },
       { domain: "Web fetch & MCP tools", decision: "allow" },
     ],

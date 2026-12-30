@@ -16,7 +16,16 @@ import {
   useAndroidBackHandler,
 } from "../../hooks/useAndroidBackHandler";
 
-type RuleDomain = "file" | "web" | "mcp";
+type RuleDomain = "command" | "file" | "web" | "mcp";
+
+const COMMAND_PRESETS: { label: string; program: string; argsPrefix: string }[] =
+  [
+    { label: "cargo test", program: "cargo", argsPrefix: "test" },
+    { label: "cargo clippy", program: "cargo", argsPrefix: "clippy" },
+    { label: "npm run build", program: "npm", argsPrefix: "run build" },
+    { label: "pytest", program: "pytest", argsPrefix: "" },
+    { label: "./gradlew test", program: "./gradlew", argsPrefix: "test" },
+  ];
 
 const FILE_ACTIONS: FileAction[] = [
   "read",
@@ -37,7 +46,9 @@ export const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
 };
 
 function isEditableDomain(kind: PermissionMatcher["kind"]): kind is RuleDomain {
-  return kind === "file" || kind === "web" || kind === "mcp";
+  return (
+    kind === "command" || kind === "file" || kind === "web" || kind === "mcp"
+  );
 }
 
 export interface InlineRuleEditorProps {
@@ -84,7 +95,16 @@ export function InlineRuleEditor({
   const [domain, setDomain] = useState<RuleDomain>(() =>
     initialMatcher && isEditableDomain(initialMatcher.kind)
       ? initialMatcher.kind
-      : "file",
+      : "command",
+  );
+
+  const [cmdProgram, setCmdProgram] = useState<string>(() =>
+    initialMatcher?.kind === "command" ? initialMatcher.program : "cargo",
+  );
+  const [cmdArgsPrefix, setCmdArgsPrefix] = useState<string>(() =>
+    initialMatcher?.kind === "command"
+      ? initialMatcher.args_prefix.join(" ")
+      : "test",
   );
 
   const [fileActions, setFileActions] = useState<FileAction[]>(() =>
@@ -150,6 +170,15 @@ export function InlineRuleEditor({
       return initialMatcher;
     }
     switch (domain) {
+      case "command": {
+        const prog = cmdProgram.trim();
+        if (!prog) return null;
+        const args_prefix = cmdArgsPrefix
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+        return { kind: "command", program: prog, args_prefix };
+      }
       case "file": {
         const glob = fileGlob.trim();
         if (!glob) return null;
@@ -172,6 +201,8 @@ export function InlineRuleEditor({
     preserveMatcher,
     initialMatcher,
     domain,
+    cmdProgram,
+    cmdArgsPrefix,
     fileActions,
     fileGlob,
     webActions,
@@ -317,6 +348,7 @@ export function InlineRuleEditor({
               value={domain}
               onChange={(v) => setDomain(v as RuleDomain)}
               options={[
+                { value: "command", label: "Command" },
                 { value: "file", label: "File" },
                 { value: "web", label: "Web" },
                 { value: "mcp", label: "MCP" },
@@ -349,6 +381,53 @@ export function InlineRuleEditor({
       </div>
 
       {/* Domain-Specific Fields */}
+      {!preserveMatcher && domain === "command" && (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <div className="sm:col-span-5 space-y-1">
+              <label className="block text-[0.6875rem] font-medium text-zinc-400">
+                Program (PATH binary or{" "}
+                <code className="font-mono text-zinc-300">./</code> script)
+              </label>
+              <input
+                type="text"
+                value={cmdProgram}
+                onChange={(e) => setCmdProgram(e.target.value)}
+                placeholder="cargo or ./gradlew"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500/30"
+              />
+            </div>
+            <div className="sm:col-span-7 space-y-1">
+              <label className="block text-[0.6875rem] font-medium text-zinc-400">
+                Leading arg tokens (optional, space-separated)
+              </label>
+              <input
+                type="text"
+                value={cmdArgsPrefix}
+                onChange={(e) => setCmdArgsPrefix(e.target.value)}
+                placeholder="test  or  run build  (empty = any args)"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500/30"
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {COMMAND_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => {
+                  setCmdProgram(preset.program);
+                  setCmdArgsPrefix(preset.argsPrefix);
+                }}
+                className="rounded-full border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[0.625rem] text-zinc-400 hover:text-zinc-200 transition"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {!preserveMatcher && domain === "file" && (
         <div className="space-y-2.5">
           <div className="space-y-1">

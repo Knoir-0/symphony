@@ -486,6 +486,32 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 .unwrap_or("?");
             format!("git {action}")
         }
+        "run_command" => {
+            let cmd = canon_args
+                .get("argv")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            let cwd = canon_args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != ".");
+            let display = if cmd.trim().is_empty() {
+                "?"
+            } else {
+                cmd.trim()
+            };
+            match cwd {
+                Some(dir) => format!("run ({dir}): {display}"),
+                None => format!("run: {display}"),
+            }
+        }
         "web" => {
             let action = canon_args
                 .get("action")
@@ -744,6 +770,52 @@ pub(super) fn evaluate_tool_call(
                 .into(),
             suggested_rule: None,
         },
+        "run_command" => {
+            if read_only {
+                return PolicyEvaluation {
+                    decision: PermissionDecision::Deny,
+                    matched_rule_id: None,
+                    reason: "command execution is not permitted in read-only mode".into(),
+                    suggested_rule: None,
+                };
+            }
+            let Some(arr) = canon_args.get("argv").and_then(Value::as_array) else {
+                return PolicyEvaluation {
+                    decision: PermissionDecision::Deny,
+                    matched_rule_id: None,
+                    reason: "missing required string array parameter 'argv'".into(),
+                    suggested_rule: None,
+                };
+            };
+            let mut argv = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return PolicyEvaluation {
+                        decision: PermissionDecision::Deny,
+                        matched_rule_id: None,
+                        reason: "every entry in 'argv' must be a string".into(),
+                        suggested_rule: None,
+                    };
+                };
+                argv.push(s.to_string());
+            }
+            if let Some(cwd) = canon_args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != ".")
+            {
+                if let Some(reason) = symphony_core::permissions::hard_denied_path(cwd, true) {
+                    return PolicyEvaluation {
+                        decision: PermissionDecision::Deny,
+                        matched_rule_id: None,
+                        reason,
+                        suggested_rule: None,
+                    };
+                }
+            }
+            policy.evaluate(&ToolInvocation::Command { argv })
+        }
         "web" => {
             let action_str = canon_args
                 .get("action")

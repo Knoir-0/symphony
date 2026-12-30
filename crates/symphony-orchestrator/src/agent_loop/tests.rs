@@ -6485,6 +6485,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
     assert!(!tools.iter().any(|t| t == "git"));
     assert!(!tools.iter().any(|t| t == "manage_goal"));
     assert!(!tools.iter().any(|t| t == "mcp__demo__ping"));
+    assert!(!tools.iter().any(|t| t == "run_command"));
 
     let sys = captured_system.lock().unwrap();
     assert!(sys.contains("Mobile-Hosted Workspace Scope"));
@@ -8051,5 +8052,223 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
         *std_actions.lock().unwrap(),
         vec!["search".to_string()],
         "StandardDev profile should auto-allow web search and block unapproved web fetch"
+    );
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+#[tokio::test]
+async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use symphony_core::permissions::{PermissionApprovalStatus, PermissionMatcher, TrustProfile};
+
+    struct RunCommandOnceLlm {
+        turn: AtomicUsize,
+        args: Value,
+    }
+
+    impl AgentLlmPort for RunCommandOnceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let idx = self.turn.fetch_add(1, Ordering::SeqCst);
+            let args = self.args.clone();
+            Box::pin(async move {
+                if idx == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: format!("cmd_{idx}"),
+                            name: "run_command".into(),
+                            arguments: args,
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 20.0,
+                        model_id: "mock-8b".into(),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Done.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 4,
+                        tok_per_sec: 20.0,
+                        model_id: "mock-8b".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("CmdWs", tmp.path().to_string_lossy().into_owned(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Cmd test", "Run command", None)
+        .unwrap();
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::default();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+    // 1. Strict profile pauses for approval and records a structured Command suggestion.
+    let strict_cfg = AgentLoopConfig {
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: ws.root_path.clone(),
+        read_only: false,
+        max_turns: Some(3),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        context_length: Some(32_768),
+        model_tier: None,
+        background_tool_grace_ms: Some(4_000),
+        trust_profile_override: Some(TrustProfile::Strict),
+        approval_timeout_secs: None,
+    };
+    let strict_llm = RunCommandOnceLlm {
+        turn: AtomicUsize::new(0),
+        args: json!({ "argv": ["printf", "hello-argv"] }),
+    };
+    run_agent_loop(
+        &strict_cfg,
+        "Base prompt.",
+        "run printf",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &strict_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let approvals = store.list_permission_approvals(goal.id).unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].status, PermissionApprovalStatus::Pending);
+    assert_eq!(
+        approvals[0].suggested_rule,
+        Some(PermissionMatcher::Command {
+            program: "printf".into(),
+            args_prefix: vec!["hello-argv".into()],
+        })
+    );
+
+    // 2. Trusted profile auto-allows and auto-detaches slow commands after grace window.
+    let goal_trusted = store
+        .create_goal(Some(ws.id), "Cmd trusted", "Run slow command", None)
+        .unwrap();
+    let trusted_cfg = AgentLoopConfig {
+        goal_id: goal_trusted.id,
+        trust_profile_override: Some(TrustProfile::Trusted),
+        background_tool_grace_ms: Some(50),
+        ..strict_cfg.clone()
+    };
+    let slow_llm = RunCommandOnceLlm {
+        turn: AtomicUsize::new(0),
+        args: json!({ "argv": ["sleep", "0.2"], "timeout_secs": 5 }),
+    };
+    let mut saw_backgrounded = false;
+    let mut saw_bg_completed = false;
+    run_agent_loop(
+        &trusted_cfg,
+        "Base prompt.",
+        "run sleep",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &slow_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| match ev {
+            AgentLoopEvent::ToolBackgrounded { tool_name, .. } if tool_name == "run_command" => {
+                saw_backgrounded = true;
+            }
+            AgentLoopEvent::BackgroundJobCompleted {
+                tool_name, success, ..
+            } if tool_name == "run_command" && success => {
+                saw_bg_completed = true;
+            }
+            _ => {}
+        },
+    )
+    .await
+    .unwrap();
+    assert!(saw_backgrounded, "expected slow run_command to auto-detach");
+    assert!(
+        saw_bg_completed,
+        "expected detached run_command to complete cleanly"
+    );
+
+    // 3. Even under Trusted, shells like `bash -c` are hard-denied.
+    let goal_denied = store
+        .create_goal(Some(ws.id), "Cmd shell deny", "Try bash", None)
+        .unwrap();
+    let denied_cfg = AgentLoopConfig {
+        goal_id: goal_denied.id,
+        ..trusted_cfg
+    };
+    let bash_llm = RunCommandOnceLlm {
+        turn: AtomicUsize::new(0),
+        args: json!({ "argv": ["bash", "-c", "echo nope"] }),
+    };
+    let mut saw_denied = false;
+    run_agent_loop(
+        &denied_cfg,
+        "Base prompt.",
+        "try bash",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &bash_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::ToolEnd {
+                tool_name,
+                success,
+                output_preview,
+                ..
+            } = ev
+            {
+                if tool_name == "run_command"
+                    && !success
+                    && output_preview.contains("Permission denied")
+                {
+                    saw_denied = true;
+                }
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        saw_denied,
+        "expected bash -c to be hard-denied even in Trusted"
     );
 }

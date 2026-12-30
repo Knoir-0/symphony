@@ -253,6 +253,17 @@ function summarizeArguments(
     return p && p !== "." ? `${q} (${p})` : q;
   }
 
+  if (Array.isArray(parsed.argv)) {
+    const joined = parsed.argv
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .join(" ");
+    if (joined) {
+      const cwd =
+        typeof parsed.cwd === "string" ? parsed.cwd.trim() : "";
+      return cwd && cwd !== "." ? `${joined} (${cwd})` : joined;
+    }
+  }
+
   const preferredKeys = [
     "path",
     "file_path",
