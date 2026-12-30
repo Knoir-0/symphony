@@ -1386,10 +1386,15 @@ async fn handle_upsert_external_provider(
     Json<symphony_core::domain::ExternalProviderConfig>,
     (StatusCode, Json<serde_json::Value>),
 > {
-    st.runtime
+    let saved = st
+        .runtime
         .upsert_external_provider(req)
-        .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let mesh = st.mesh.clone();
+    tokio::spawn(async move {
+        let _ = mesh.sync_peers_now().await;
+    });
+    Ok(Json(saved))
 }
 
 async fn handle_delete_external_provider(
@@ -1400,6 +1405,12 @@ async fn handle_delete_external_provider(
         .runtime
         .delete_external_provider(&provider_id)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if deleted {
+        let mesh = st.mesh.clone();
+        tokio::spawn(async move {
+            let _ = mesh.sync_peers_now().await;
+        });
+    }
     Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
@@ -1411,10 +1422,17 @@ async fn handle_toggle_external_provider(
     Json<Option<symphony_core::domain::ExternalProviderConfig>>,
     (StatusCode, Json<serde_json::Value>),
 > {
-    st.runtime
+    let updated = st
+        .runtime
         .set_external_provider_enabled(&provider_id, req.enabled)
-        .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    if updated.is_some() {
+        let mesh = st.mesh.clone();
+        tokio::spawn(async move {
+            let _ = mesh.sync_peers_now().await;
+        });
+    }
+    Ok(Json(updated))
 }
 
 async fn handle_test_external_provider(
@@ -1426,6 +1444,10 @@ async fn handle_test_external_provider(
         .test_external_provider(&provider_id)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let mesh = st.mesh.clone();
+    tokio::spawn(async move {
+        let _ = mesh.sync_peers_now().await;
+    });
     Ok(Json(serde_json::json!({
         "result": result,
         "provider": provider,
@@ -1470,10 +1492,15 @@ async fn handle_set_external_provider_policy(
     Json<symphony_core::domain::ExternalProviderPolicy>,
     (StatusCode, Json<serde_json::Value>),
 > {
-    st.runtime
+    let saved = st
+        .runtime
         .set_external_provider_policy(policy)
-        .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let mesh = st.mesh.clone();
+    tokio::spawn(async move {
+        let _ = mesh.sync_peers_now().await;
+    });
+    Ok(Json(saved))
 }
 
 #[derive(Debug, Deserialize)]

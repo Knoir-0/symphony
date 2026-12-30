@@ -16,6 +16,7 @@ export const DEFAULT_EXTERNAL_PROVIDER_POLICY: ExternalProviderPolicy = {
 };
 
 export const EXTERNAL_MODEL_PREFIX = "provider:";
+export const PEER_EXTERNAL_MODEL_PREFIX = "peer_provider:";
 
 export function formatExternalModelId(
   providerId: string,
@@ -35,6 +36,38 @@ export function parseExternalModelId(
     providerId: rest.slice(0, idx),
     modelId: rest.slice(idx + 1),
   };
+}
+
+export function formatPeerExternalModelId(
+  peerNodeId: string,
+  providerId: string,
+  modelId: string,
+): string {
+  return `${PEER_EXTERNAL_MODEL_PREFIX}${peerNodeId}:${providerId}:${modelId}`;
+}
+
+export function parsePeerExternalModelId(
+  raw: string,
+): { peerNodeId: string; providerId: string; modelId: string } | null {
+  if (!raw.startsWith(PEER_EXTERNAL_MODEL_PREFIX)) return null;
+  const rest = raw.slice(PEER_EXTERNAL_MODEL_PREFIX.length);
+  const firstIdx = rest.indexOf(":");
+  if (firstIdx <= 0) return null;
+  const peerNodeId = rest.slice(0, firstIdx);
+  const afterPeer = rest.slice(firstIdx + 1);
+  const secondIdx = afterPeer.indexOf(":");
+  if (secondIdx <= 0 || secondIdx === afterPeer.length - 1) return null;
+  return {
+    peerNodeId,
+    providerId: afterPeer.slice(0, secondIdx),
+    modelId: afterPeer.slice(secondIdx + 1),
+  };
+}
+
+export function isAnyExternalModelId(raw: string): boolean {
+  return (
+    parseExternalModelId(raw) !== null || parsePeerExternalModelId(raw) !== null
+  );
 }
 
 let mockProviders: ExternalProviderConfig[] = [];

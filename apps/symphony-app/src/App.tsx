@@ -67,7 +67,10 @@ import {
   subscribeChatToolEvents,
   subscribeErrorLogUpdates,
   takePendingNotificationNavigation,
+  formatPeerExternalModelId,
+  isAnyExternalModelId,
   parseExternalModelId,
+  parsePeerExternalModelId,
   testExternalProvider,
   testExternalProviderDraft,
   toggleExternalProvider,
@@ -897,13 +900,64 @@ export default function App() {
   const syncedModelId = useMemo(() => {
     const raw = activeSession?.last_model_id?.trim();
     if (!raw) return undefined;
+    const parsedPeerExt = parsePeerExternalModelId(raw);
+    if (parsedPeerExt) {
+      if (parsedPeerExt.peerNodeId === status.node_id) {
+        const hasLocal = externalProviders.some(
+          (p) => p.enabled && p.id === parsedPeerExt.providerId,
+        );
+        return hasLocal
+          ? `provider:${parsedPeerExt.providerId}:${parsedPeerExt.modelId}`
+          : undefined;
+      }
+      const peerHasModel = fleet.paired_peers.some(
+        (peer) =>
+          peer.online &&
+          peer.node_id === parsedPeerExt.peerNodeId &&
+          (peer.shared_external_providers ?? []).some(
+            (p) =>
+              p.id === parsedPeerExt.providerId &&
+              p.models.some(
+                (m) =>
+                  m.id === parsedPeerExt.modelId &&
+                  m.enabled &&
+                  m.available !== false,
+              ),
+          ),
+      );
+      return peerHasModel ? raw : undefined;
+    }
     const parsedExt = parseExternalModelId(raw);
     if (parsedExt) {
-      return externalProviders.some(
-        (p) => p.enabled && p.id === parsedExt.providerId,
-      )
-        ? raw
-        : undefined;
+      if (
+        externalProviders.some(
+          (p) => p.enabled && p.id === parsedExt.providerId,
+        )
+      ) {
+        return raw;
+      }
+      const matchingPeer = fleet.paired_peers.find(
+        (peer) =>
+          peer.online &&
+          (peer.shared_external_providers ?? []).some(
+            (p) =>
+              p.id === parsedExt.providerId &&
+              p.models.some(
+                (m) =>
+                  m.id === parsedExt.modelId &&
+                  m.enabled &&
+                  m.available !== false,
+              ),
+          ),
+      );
+      if (matchingPeer) {
+        return formatPeerExternalModelId(
+          matchingPeer.node_id,
+          parsedExt.providerId,
+          parsedExt.modelId,
+        );
+      }
+      return undefined;
     }
     if (
       inventory.supervisor.loaded_model_id === raw ||
@@ -915,8 +969,10 @@ export default function App() {
   }, [
     activeSession?.last_model_id,
     externalProviders,
+    fleet.paired_peers,
     inventory.installed,
     inventory.supervisor.loaded_model_id,
+    status.node_id,
   ]);
 
   const activeChatKey = activeGoalId ?? NEW_CHAT_STATE_KEY;
@@ -2455,7 +2511,7 @@ export default function App() {
         effectiveTargetNode !== "auto" &&
         effectiveTargetNode !== "local" &&
         effectiveTargetNode !== status.node_id;
-      const isExternalSelected = Boolean(parseExternalModelId(selectedModelId));
+      const isExternalSelected = isAnyExternalModelId(selectedModelId);
       const modelHint = isExternalSelected
         ? selectedModelId
         : isRemoteExplicit

@@ -27,11 +27,12 @@ use symphony_core::crypto::{
     NodeIdentity,
 };
 use symphony_core::domain::{
-    ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle, AutomationSyncDigest,
-    AutomationTriggerSource, ChatAttachmentInput, CheckpointDiffResponse, CustomCatalogEntry,
-    GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
-    RegisteredWorkspace, ThinkingLevel, UndoCheckpointResult, UndoCheckpointScope,
-    WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
+    parse_external_model_id, ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle,
+    AutomationSyncDigest, AutomationTriggerSource, ChatAttachmentInput, CheckpointDiffResponse,
+    CustomCatalogEntry, GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState,
+    PlatformTarget, RegisteredWorkspace, SharedExternalProvider, ThinkingLevel,
+    UndoCheckpointResult, UndoCheckpointScope, WorkspaceMemorySyncBundle,
+    WorkspaceMemorySyncDigest,
 };
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalStatus, PermissionSyncBundle, PermissionSyncDigest,
@@ -138,6 +139,8 @@ pub struct NodeAnnouncementBundle {
     pub permission_digests: Vec<PermissionSyncDigest>,
     #[serde(default)]
     pub granted_sync_scope: symphony_core::domain::PeerSyncScope,
+    #[serde(default)]
+    pub shared_external_providers: Vec<SharedExternalProvider>,
 }
 
 /// Request payload sent to `POST /mesh/v1/pair/delegate-ticket`.
@@ -770,6 +773,7 @@ async fn handle_pair_join(
             req.joiner_platform,
             false,
             Vec::new(),
+            None,
             accepted_workspaces,
             !host_sync_scope.allows_workspaces(),
             None,
@@ -853,6 +857,7 @@ async fn handle_post_announce(
             incoming.platform,
             incoming.is_ca_issuer,
             incoming.cached_models,
+            Some(incoming.shared_external_providers),
             accepted_workspaces,
             true,
             None,
@@ -1051,6 +1056,60 @@ async fn serve_mesh_websocket(
     }
 }
 
+fn validate_remote_external_proxy_access(
+    inner: &MeshInner,
+    provider_id: &str,
+    upstream_model: &str,
+) -> std::result::Result<symphony_core::domain::ExternalProviderConfig, Response> {
+    let policy = inner
+        .runtime
+        .get_external_provider_policy()
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?;
+    if !policy.share_with_lan {
+        return Err(mesh_err(
+            StatusCode::FORBIDDEN,
+            "External provider LAN proxying is disabled on this peer",
+        )
+        .into_response());
+    }
+    let Some(provider) = inner
+        .runtime
+        .get_external_provider(provider_id)
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?
+    else {
+        return Err(mesh_err(
+            StatusCode::NOT_FOUND,
+            format!("External provider '{provider_id}' is not configured on this peer"),
+        )
+        .into_response());
+    };
+    if !provider.enabled {
+        return Err(mesh_err(
+            StatusCode::FORBIDDEN,
+            format!(
+                "External provider '{}' is disabled on this peer",
+                provider.name
+            ),
+        )
+        .into_response());
+    }
+    let model_exposed = provider
+        .models
+        .iter()
+        .any(|m| m.id == upstream_model && m.enabled && m.available);
+    if !model_exposed {
+        return Err(mesh_err(
+            StatusCode::FORBIDDEN,
+            format!(
+                "Model '{upstream_model}' is not exposed for LAN proxying on provider '{}'",
+                provider.name
+            ),
+        )
+        .into_response());
+    }
+    Ok(provider)
+}
+
 async fn handle_remote_chat(
     State(inner): State<Arc<MeshInner>>,
     Extension(peer): Extension<AuthenticatedPeer>,
@@ -1059,6 +1118,179 @@ async fn handle_remote_chat(
     let Ok(cfg) = inner.runtime.node_config() else {
         return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "node config error").into_response();
     };
+
+    // Proxied external API requests (`provider:<provider_id>:<upstream_model>`) are governed by
+    // `ExternalProviderPolicy::share_with_lan` independently of local GPU `share_enabled`.
+    if let Some((provider_id, upstream_model)) = req
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .and_then(parse_external_model_id)
+    {
+        let provider_id = provider_id.to_string();
+        let upstream_model = upstream_model.to_string();
+        let provider =
+            match validate_remote_external_proxy_access(&inner, &provider_id, &upstream_model) {
+                Ok(p) => p,
+                Err(resp) => return resp,
+            };
+
+        let agent_messages = if !req.agent_messages.is_empty() {
+            req.agent_messages
+        } else {
+            req.messages
+                .into_iter()
+                .map(|m| {
+                    let mut msg = AgentChatMessage::user_with_content(m.content);
+                    msg.role = m.role;
+                    msg
+                })
+                .collect()
+        };
+        let responder_node_id = cfg.node_id.to_string();
+        let responder_display_name = format!("{} ({})", provider.name, cfg.display_name);
+
+        if !req.stream {
+            return match inner
+                .runtime
+                .stream_external_provider_chat(
+                    &provider_id,
+                    &upstream_model,
+                    &agent_messages,
+                    &req.tools,
+                    &ChatCompletionOptions::new()
+                        .with_temperature(req.temperature)
+                        .with_thinking(req.thinking_level),
+                    |_| {},
+                )
+                .await
+            {
+                Ok(out) => Json(RemoteChatDonePayload {
+                    content: out.content,
+                    tokens_generated: out.tokens_generated,
+                    tok_per_sec: out.tok_per_sec,
+                    model_id: out.model_id,
+                    responder_node_id,
+                    responder_display_name,
+                    tool_calls: out.tool_calls,
+                    prompt_tokens: out.prompt_tokens,
+                    prefill_ms: out.prefill_ms,
+                    truncated: out.truncated,
+                })
+                .into_response(),
+                Err(e) => mesh_err(StatusCode::BAD_REQUEST, e).into_response(),
+            };
+        }
+
+        struct ProxyGoalOwnerGuard {
+            inner: Arc<MeshInner>,
+            goal_id: Uuid,
+            owner: NodeId,
+        }
+        impl Drop for ProxyGoalOwnerGuard {
+            fn drop(&mut self) {
+                if let Ok(mut g) = self.inner.remote_compute_goal_owners.lock() {
+                    if g.get(&self.goal_id) == Some(&self.owner) {
+                        g.remove(&self.goal_id);
+                    }
+                }
+            }
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel::<RemoteChatSseEvent>();
+        let (client_cancel, goal_cancel_guard, goal_owner_guard) = match req.goal_id {
+            Some(gid) => {
+                let (tok, guard) = inner.runtime.begin_goal_turn(gid);
+                if let Ok(mut g) = inner.remote_compute_goal_owners.lock() {
+                    g.insert(gid, peer.node_id.clone());
+                }
+                let owner_guard = ProxyGoalOwnerGuard {
+                    inner: Arc::clone(&inner),
+                    goal_id: gid,
+                    owner: peer.node_id.clone(),
+                };
+                (tok, Some(guard), Some(owner_guard))
+            }
+            None => (CancellationToken::new(), None, None),
+        };
+        let worker_client_cancel = client_cancel.clone();
+        let runtime = inner.runtime.clone();
+        let tools = req.tools;
+        let temperature = req.temperature;
+        let thinking_level = req.thinking_level;
+
+        tokio::spawn(async move {
+            let _goal_cancel_guard = goal_cancel_guard;
+            let _goal_owner_guard = goal_owner_guard;
+            let tx_delta = tx.clone();
+            let res = runtime
+                .stream_external_provider_chat(
+                    &provider_id,
+                    &upstream_model,
+                    &agent_messages,
+                    &tools,
+                    &ChatCompletionOptions::new()
+                        .with_temperature(temperature)
+                        .with_thinking(thinking_level)
+                        .with_cancel(Some(worker_client_cancel)),
+                    move |delta| {
+                        let _ = tx_delta.send(RemoteChatSseEvent::Delta {
+                            delta: delta.to_string(),
+                        });
+                    },
+                )
+                .await;
+
+            match res {
+                Ok(out) => {
+                    let _ = tx.send(RemoteChatSseEvent::Done {
+                        payload: RemoteChatDonePayload {
+                            content: out.content,
+                            tokens_generated: out.tokens_generated,
+                            tok_per_sec: out.tok_per_sec,
+                            model_id: out.model_id,
+                            responder_node_id,
+                            responder_display_name,
+                            tool_calls: out.tool_calls,
+                            prompt_tokens: out.prompt_tokens,
+                            prefill_ms: out.prefill_ms,
+                            truncated: out.truncated,
+                        },
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(RemoteChatSseEvent::Error {
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+
+        struct ProxySseDisconnectGuard {
+            cancel: CancellationToken,
+        }
+        impl Drop for ProxySseDisconnectGuard {
+            fn drop(&mut self) {
+                self.cancel.cancel();
+            }
+        }
+        let guard = ProxySseDisconnectGuard {
+            cancel: client_cancel,
+        };
+        let stream =
+            futures_util::stream::unfold((rx, guard), |(mut receiver, guard)| async move {
+                let evt = receiver.recv().await?;
+                let json = serde_json::to_string(&evt).unwrap_or_default();
+                Some((
+                    Ok::<Event, Infallible>(Event::default().data(json)),
+                    (receiver, guard),
+                ))
+            });
+        return Sse::new(stream)
+            .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+            .into_response();
+    }
+
     if !cfg.idle_policy.share_enabled {
         return mesh_err(
             StatusCode::FORBIDDEN,
@@ -1401,6 +1633,20 @@ async fn handle_remote_agent_chat(
             format!("chat session {} not found on workspace host", req.goal_id),
         )
         .into_response();
+    }
+
+    // Enforce `share_with_lan` when a remote peer invokes an external provider hosted on this node.
+    if let Some((provider_id, upstream_model)) = req
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .and_then(parse_external_model_id)
+    {
+        if let Err(resp) =
+            validate_remote_external_proxy_access(&inner, provider_id, upstream_model)
+        {
+            return resp;
+        }
     }
 
     let (tx, rx) = mpsc::unbounded_channel::<RemoteAgentChatSseEvent>();

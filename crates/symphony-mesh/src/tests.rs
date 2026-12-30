@@ -1279,6 +1279,7 @@ async fn remote_tool_subtask_rpc_surfaces_endpoint_and_root_cause_chain() {
                 is_ca_issuer: false,
                 manifest,
                 cached_models: Vec::new(),
+                shared_external_providers: Vec::new(),
                 online: true,
                 latency_ms: None,
                 last_seen_at: Utc::now(),
@@ -1547,6 +1548,7 @@ async fn subtask_completion_reconciles_stale_computing_state_and_blocks_late_pol
                 is_ca_issuer: false,
                 manifest: manifest.clone(),
                 cached_models: Vec::new(),
+                shared_external_providers: Vec::new(),
                 online: true,
                 latency_ms: Some(8),
                 last_seen_at: Utc::now(),
@@ -2659,4 +2661,243 @@ async fn chat_read_state_syncs_realtime_and_reconciles_across_peers() {
 
     host_a.shutdown();
     peer_b.shutdown();
+}
+
+#[tokio::test]
+async fn lan_proxy_external_provider_respects_share_with_lan_independently_of_share_compute() {
+    use axum::response::sse::{Event, Sse};
+    use axum::routing::post;
+    use axum::Router;
+    use std::convert::Infallible;
+    use symphony_core::domain::{
+        format_peer_external_model_id, ExternalProviderModel, ExternalProviderPolicy,
+        ExternalProviderProtocol, ExternalProviderRoutingMode, UpsertExternalProviderRequest,
+    };
+
+    // Spin up a tiny mock OpenAI-compatible SSE upstream server on localhost.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let chunk1 = serde_json::json!({
+                "choices": [{
+                    "delta": { "content": "Hello from " },
+                    "finish_reason": null
+                }]
+            });
+            let chunk2 = serde_json::json!({
+                "choices": [{
+                    "delta": { "content": "proxied cloud!" },
+                    "finish_reason": "stop"
+                }]
+            });
+            let events = vec![
+                Ok::<Event, Infallible>(Event::default().data(chunk1.to_string())),
+                Ok::<Event, Infallible>(Event::default().data(chunk2.to_string())),
+                Ok::<Event, Infallible>(Event::default().data("[DONE]")),
+            ];
+            Sse::new(futures_util::stream::iter(events))
+        }),
+    );
+    let mock_server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let host_desktop = spawn_test_mesh_node(
+        &tmp.path().join("desktop_host"),
+        "Desktop Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let mobile_peer = spawn_test_mesh_node(
+        &tmp.path().join("mobile_peer"),
+        "Mobile Peer",
+        PlatformTarget::Android,
+        None,
+    )
+    .await;
+
+    // Configure an external provider on Desktop Host with one exposed model and one disabled model.
+    host_desktop
+        .runtime()
+        .upsert_external_provider(UpsertExternalProviderRequest {
+            id: Some("mock-openai".into()),
+            name: "Mock OpenAI".into(),
+            preset: "custom".into(),
+            protocol: ExternalProviderProtocol::OpenAiCompatible,
+            base_url: format!("http://{mock_addr}/v1"),
+            api_key: Some("sk-test-secret-never-leaves-desktop".into()),
+            clear_api_key: false,
+            enabled: true,
+            models: vec![
+                ExternalProviderModel {
+                    id: "gpt-proxy-test".into(),
+                    label: "GPT Proxy Test".into(),
+                    context_length: Some(128_000),
+                    enabled: true,
+                    supports_vision: true,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    thinking_levels: None,
+                    available: true,
+                },
+                ExternalProviderModel {
+                    id: "gpt-disabled".into(),
+                    label: "GPT Disabled".into(),
+                    context_length: Some(128_000),
+                    enabled: false,
+                    supports_vision: false,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    thinking_levels: None,
+                    available: true,
+                },
+            ],
+        })
+        .unwrap();
+
+    // Pause local GPU compute sharing on Desktop Host (`share_enabled = false`) to verify
+    // `share_with_lan` works independently of sharing local compute.
+    let mut idle_policy = host_desktop.runtime().node_config().unwrap().idle_policy;
+    idle_policy.share_enabled = false;
+    host_desktop
+        .runtime()
+        .update_idle_policy(idle_policy)
+        .unwrap();
+
+    // Pair Mobile Peer with Desktop Host.
+    let ticket = host_desktop.generate_pairing_ticket().await.unwrap();
+    mobile_peer
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_desktop.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: PeerSyncScope::ComputeAndWorkspaces,
+        })
+        .await
+        .unwrap();
+
+    let desktop_node_id = host_desktop.runtime().node_config().unwrap().node_id;
+    let proxied_model_id =
+        format_peer_external_model_id(desktop_node_id.as_str(), "mock-openai", "gpt-proxy-test");
+
+    // 1. Default (`share_with_lan = false`): Desktop must NOT advertise external providers,
+    //    and direct proxied requests must be rejected.
+    let overview_before = mobile_peer.fleet_overview().await.unwrap();
+    let peer_view_before = overview_before
+        .paired_peers
+        .iter()
+        .find(|p| p.node_id == desktop_node_id.as_str())
+        .expect("desktop peer present");
+    assert!(
+        peer_view_before.shared_external_providers.is_empty(),
+        "share_with_lan=false must not advertise external providers"
+    );
+
+    let goal = mobile_peer
+        .create_chat_session(None, Some("Proxy Test Chat".into()))
+        .await
+        .unwrap();
+    let denied = mobile_peer
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: goal.id,
+                content: "hello".into(),
+                attachments: Vec::new(),
+                model_id: Some(proxied_model_id.clone()),
+                target_node_id: Some("auto".into()),
+                agent_mode: Some("chat".into()),
+                thinking_level: None,
+                trust_profile_override: None,
+                approval_timeout_secs: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect_err("proxied request must be rejected when share_with_lan is false");
+    assert!(
+        denied.to_string().contains("LAN proxying is disabled"),
+        "unexpected error: {denied}"
+    );
+
+    // 2. Enable `share_with_lan = true` on Desktop Host (while `share_enabled` remains `false`).
+    host_desktop
+        .runtime()
+        .set_external_provider_policy(ExternalProviderPolicy {
+            routing_mode: ExternalProviderRoutingMode::Explicit,
+            confirm_workspace_files: true,
+            share_with_lan: true,
+        })
+        .unwrap();
+    mobile_peer.sync_peers_now().await.unwrap();
+
+    let overview_after = mobile_peer.fleet_overview().await.unwrap();
+    let peer_view_after = overview_after
+        .paired_peers
+        .iter()
+        .find(|p| p.node_id == desktop_node_id.as_str())
+        .expect("desktop peer present");
+    assert_eq!(peer_view_after.shared_external_providers.len(), 1);
+    let shared_prov = &peer_view_after.shared_external_providers[0];
+    assert_eq!(shared_prov.id, "mock-openai");
+    assert_eq!(shared_prov.models.len(), 1);
+    assert_eq!(shared_prov.models[0].id, "gpt-proxy-test");
+
+    // 3. Mobile Peer streams a chat turn via Desktop Host's proxied external provider.
+    let resp = mobile_peer
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: goal.id,
+                content: "Say hello via proxy".into(),
+                attachments: Vec::new(),
+                model_id: Some(proxied_model_id.clone()),
+                target_node_id: Some("auto".into()),
+                agent_mode: Some("chat".into()),
+                thinking_level: None,
+                trust_profile_override: None,
+                approval_timeout_secs: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("proxied external provider chat must succeed even when share_enabled is false");
+    assert_eq!(resp.assistant_message.content, "Hello from proxied cloud!");
+    assert_eq!(resp.model_id, proxied_model_id);
+
+    // 4. Disabled model on Desktop Host must still be rejected over LAN proxy.
+    let disabled_model_id =
+        format_peer_external_model_id(desktop_node_id.as_str(), "mock-openai", "gpt-disabled");
+    let disabled_err = mobile_peer
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: goal.id,
+                content: "Try disabled model".into(),
+                attachments: Vec::new(),
+                model_id: Some(disabled_model_id),
+                target_node_id: Some("auto".into()),
+                agent_mode: Some("chat".into()),
+                thinking_level: None,
+                trust_profile_override: None,
+                approval_timeout_secs: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect_err("unexposed model must be rejected over LAN proxy");
+    assert!(
+        disabled_err
+            .to_string()
+            .contains("not exposed for LAN proxying"),
+        "unexpected error: {disabled_err}"
+    );
+
+    mock_server.abort();
+    host_desktop.shutdown();
+    mobile_peer.shutdown();
 }

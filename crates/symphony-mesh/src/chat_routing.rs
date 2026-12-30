@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -125,11 +126,10 @@ impl MeshManager {
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "auto");
 
-        let is_external_model = model_id_hint
-            .as_deref()
-            .map(str::trim)
-            .and_then(symphony_core::domain::parse_external_model_id)
-            .is_some();
+        let is_external_model = model_id_hint.as_deref().map(str::trim).is_some_and(|raw| {
+            symphony_core::domain::parse_external_model_id(raw).is_some()
+                || symphony_core::domain::parse_peer_external_model_id(raw).is_some()
+        });
 
         let llm_title_res: Result<Option<String>> = if is_external_model {
             // For external cloud-provider chats, prefer an already-warm on-device model to avoid
@@ -416,24 +416,60 @@ impl MeshManager {
                     .cloned();
 
                 if let Some(owner_id) = remote_owner {
-                    agent_chat::run_remote_workspace_agent_turn(
-                        self,
-                        mcp,
-                        req.goal_id,
-                        workspace,
-                        &owner_id,
-                        req.content,
-                        req.attachments,
-                        req.model_id,
-                        req.target_node_id,
-                        req.thinking_level,
-                        read_only,
-                        tx,
-                        Some(cancel_token),
-                        req.trust_profile_override,
-                        req.approval_timeout_secs,
-                    )
-                    .await
+                    // When the user explicitly picked a local on-device external provider
+                    // (`provider:...` or `peer_provider:<local_node_id>:...`), run the agent loop
+                    // locally with remote workspace exec RPC so API keys never leave this device.
+                    let uses_local_external_provider =
+                        req.model_id.as_deref().map(str::trim).is_some_and(|raw| {
+                            symphony_core::domain::parse_external_model_id(raw).is_some()
+                                || symphony_core::domain::parse_peer_external_model_id(raw)
+                                    .is_some_and(|(peer_id, _, _)| {
+                                        peer_id == local_cfg.node_id.as_str()
+                                    })
+                        });
+                    if uses_local_external_provider {
+                        let remote_exec: Arc<dyn symphony_orchestrator::WorkspaceExecPort> =
+                            Arc::new(crate::orchestrator_bridge::MeshWorkspaceExecAdapter {
+                                inner: self.inner.clone(),
+                            });
+                        agent_chat::run_workspace_agent_turn_on_node(
+                            self,
+                            mcp,
+                            req.goal_id,
+                            workspace,
+                            req.content,
+                            req.attachments,
+                            req.model_id,
+                            req.target_node_id,
+                            req.thinking_level,
+                            read_only,
+                            tx,
+                            Some(remote_exec),
+                            Some(cancel_token),
+                            req.trust_profile_override,
+                            req.approval_timeout_secs,
+                        )
+                        .await
+                    } else {
+                        agent_chat::run_remote_workspace_agent_turn(
+                            self,
+                            mcp,
+                            req.goal_id,
+                            workspace,
+                            &owner_id,
+                            req.content,
+                            req.attachments,
+                            req.model_id,
+                            req.target_node_id,
+                            req.thinking_level,
+                            read_only,
+                            tx,
+                            Some(cancel_token),
+                            req.trust_profile_override,
+                            req.approval_timeout_secs,
+                        )
+                        .await
+                    }
                 } else {
                     agent_chat::run_workspace_agent_turn_on_node(
                         self,
@@ -703,6 +739,32 @@ impl MeshManager {
                 )
                 .await
             }
+            agent_chat::InferenceRoute::RemoteExternal {
+                peer_id,
+                provider_id,
+                model_id,
+            } => {
+                let proxy_hint =
+                    symphony_core::domain::format_external_model_id(&provider_id, &model_id);
+                let mut res = self
+                    .stream_chat_from_remote_peer(
+                        goal_id,
+                        &trimmed,
+                        &attachments,
+                        Some(proxy_hint),
+                        thinking_level,
+                        &peer_id,
+                        cancel_token,
+                        &mut forward_delta,
+                    )
+                    .await?;
+                res.model_id = symphony_core::domain::format_peer_external_model_id(
+                    peer_id.as_str(),
+                    &provider_id,
+                    &model_id,
+                );
+                Ok(res)
+            }
         };
 
         match result {
@@ -854,19 +916,37 @@ impl MeshManager {
             )));
         }
 
+        let parsed_external_proxy = model_id_hint
+            .as_deref()
+            .map(str::trim)
+            .and_then(symphony_core::domain::parse_external_model_id);
         let (needs_vision, needs_audio) =
             symphony_inference::required_modalities_for_inputs(attachments);
-        if needs_vision && !peer_entry.manifest.compute.supports_vision {
-            return Err(SymphonyError::Validation(format!(
-                "Peer '{}' does not advertise vision (mmproj) support on its active model.",
-                peer_entry.manifest.display_name
-            )));
-        }
-        if needs_audio && !peer_entry.manifest.compute.supports_audio {
-            return Err(SymphonyError::Validation(format!(
-                "Peer '{}' does not advertise audio support on its active model.",
-                peer_entry.manifest.display_name
-            )));
+        if let Some((provider_id, upstream_model)) = parsed_external_proxy {
+            let shared_model = peer_entry
+                .shared_external_providers
+                .iter()
+                .find(|p| p.id == provider_id)
+                .and_then(|p| p.models.iter().find(|m| m.id == upstream_model));
+            if needs_vision && shared_model.is_some_and(|m| !m.supports_vision) {
+                return Err(SymphonyError::Validation(format!(
+                    "Proxied model '{upstream_model}' on '{}' does not advertise vision support.",
+                    peer_entry.manifest.display_name
+                )));
+            }
+        } else {
+            if needs_vision && !peer_entry.manifest.compute.supports_vision {
+                return Err(SymphonyError::Validation(format!(
+                    "Peer '{}' does not advertise vision (mmproj) support on its active model.",
+                    peer_entry.manifest.display_name
+                )));
+            }
+            if needs_audio && !peer_entry.manifest.compute.supports_audio {
+                return Err(SymphonyError::Validation(format!(
+                    "Peer '{}' does not advertise audio support on its active model.",
+                    peer_entry.manifest.display_name
+                )));
+            }
         }
 
         let persisted_attachments =
@@ -884,7 +964,8 @@ impl MeshManager {
 
         self.ensure_goal_attachments_cached(goal_id).await;
         let history = self.inner.runtime.store().list_messages_for_goal(goal_id)?;
-        let include_media = peer_entry.manifest.compute.supports_vision
+        let include_media = parsed_external_proxy.is_some()
+            || peer_entry.manifest.compute.supports_vision
             || peer_entry.manifest.compute.supports_audio;
         let mut llm_messages = Vec::with_capacity(history.len() + 1);
         llm_messages.push(ChatMessageInput::text("system", DEFAULT_SYSTEM_PROMPT));
@@ -918,8 +999,15 @@ impl MeshManager {
         let local_identity = self.inner.current_identity()?;
         let (client, base_url) =
             build_mtls_http_client(&local_identity, Some(peer_id), peer_entry.endpoint)?;
-        let sanitized_model =
-            agent_chat::sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref());
+        let sanitized_model = if parsed_external_proxy.is_some() {
+            model_id_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            agent_chat::sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref())
+        };
 
         if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
             active.insert(goal_id, peer_id.clone());

@@ -18,7 +18,6 @@ import {
   ArrowUp,
   Brain,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronFirst,
   ChevronLast,
@@ -29,7 +28,6 @@ import {
   FileText,
   FolderGit2,
   FolderOpen,
-  Loader2,
   MessageSquarePlus,
   Paperclip,
   Pencil,
@@ -44,8 +42,10 @@ import {
 import {
   clearWorkspaceMemories,
   deleteWorkspaceMemory,
+  isAnyExternalModelId,
   listWorkspaceMemories,
   parseExternalModelId,
+  parsePeerExternalModelId,
   recordErrorLog,
   subscribeWorkspaceMemoryEvents,
   upsertWorkspaceMemory,
@@ -75,7 +75,7 @@ import {
 import { formatBytes, listChangeCheckpoints } from "../api";
 import type { ChangeCheckpoint } from "../types";
 import { ProjectTreePanel } from "./orchestrate/ProjectTreePanel";
-import { StatusDot, type SemanticTone } from "./ui/Badge";
+import { MetaTag, StatusDot, type SemanticTone } from "./ui/Badge";
 import { useToast } from "./ui/Toast";
 import {
   BACK_PRIORITY,
@@ -92,9 +92,14 @@ import {
 import { PersistedAttachmentChip } from "./orchestrate/PersistedAttachmentChip";
 import {
   RuntimePopover,
+  RuntimeSelectorBody,
+  RuntimeSelectorTabsHeader,
   THINKING_LEVEL_LABELS,
   THINKING_SHORT_BADGE_LABELS,
+  buildLocalExternalOptions,
+  buildProxiedExternalOptions,
   resolveModelThinkingCapabilities,
+  type RuntimeScopeTab,
 } from "./orchestrate/RuntimePopover";
 import {
   formatShortTime,
@@ -378,6 +383,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   } = props;
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+  const [mobileRuntimeTab, setMobileRuntimeTab] =
+    useState<RuntimeScopeTab>("local_mesh");
+  const [mobileExternalSearch, setMobileExternalSearch] = useState("");
+  const [mobileThinkingExpanded, setMobileThinkingExpanded] = useState(false);
   const [runtimeSheetDragY, setRuntimeSheetDragY] = useState(0);
   const runtimeSheetDragRef = useRef<{
     pointerId: number;
@@ -491,6 +500,36 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   );
 
   const activeRouteCapabilities = useMemo(() => {
+    const parsedPeerExt = parsePeerExternalModelId(selectedModelId);
+    if (parsedPeerExt) {
+      const peer = fleet.paired_peers.find(
+        (p) => p.online && p.node_id === parsedPeerExt.peerNodeId,
+      );
+      const prov = peer?.shared_external_providers?.find(
+        (p) => p.id === parsedPeerExt.providerId,
+      );
+      const mod = prov?.models.find((m) => m.id === parsedPeerExt.modelId);
+      if (mod) {
+        return {
+          vision: Boolean(mod.supports_vision),
+          audio: false,
+        };
+      }
+    }
+    const parsedExt = parseExternalModelId(selectedModelId);
+    if (parsedExt) {
+      const prov = externalProviders.find(
+        (p) => p.enabled && p.id === parsedExt.providerId,
+      );
+      const mod = prov?.models.find((m) => m.id === parsedExt.modelId);
+      if (mod) {
+        return {
+          vision: Boolean(mod.supports_vision),
+          audio: false,
+        };
+      }
+    }
+
     const checkLocalModel = () => {
       if (sup.state === "ready") {
         return {
@@ -533,6 +572,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         ),
     };
   }, [
+    externalProviders,
+    fleet.paired_peers,
     inventory.installed,
     onlineInferencePeers,
     selectedModelId,
@@ -1486,23 +1527,71 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     composerControlsRef,
   ]);
 
+  const localExternalCount = useMemo(
+    () => buildLocalExternalOptions(externalProviders).length,
+    [externalProviders],
+  );
+  const proxiedExternalCount = useMemo(
+    () => buildProxiedExternalOptions(fleet.paired_peers).length,
+    [fleet.paired_peers],
+  );
+  const totalExternalCount = localExternalCount + proxiedExternalCount;
+  const hasAnyExternalOption = totalExternalCount > 0;
+  const hasAnyInferenceRoute =
+    inventory.installed.length > 0 || canServeRemotely || hasAnyExternalOption;
+  const localMeshCount =
+    inventory.installed.length + onlineInferencePeers.length;
+
+  const parsedPeerExternalModel = parsePeerExternalModelId(selectedModelId);
   const parsedExternalModel = parseExternalModelId(selectedModelId);
-  const selectedExternalEntry = parsedExternalModel
+  const selectedExternalEntry = parsedPeerExternalModel
     ? (() => {
-        const prov = externalProviders.find(
-          (p) => p.id === parsedExternalModel.providerId && p.enabled,
+        const peer = fleet.paired_peers.find(
+          (p) => p.online && p.node_id === parsedPeerExternalModel.peerNodeId,
         );
-        if (!prov) return null;
-        const mod = prov.models.find(
-          (m) => m.id === parsedExternalModel.modelId,
+        const prov = peer?.shared_external_providers?.find(
+          (p) => p.id === parsedPeerExternalModel.providerId,
         );
+        const mod = prov?.models.find(
+          (m) => m.id === parsedPeerExternalModel.modelId,
+        );
+        if (!peer || !prov || !mod) return null;
         return {
-          provider: prov,
-          modelLabel: mod?.label || parsedExternalModel.modelId,
-          isUnavailable: mod?.available === false,
+          kind: "peer_external" as const,
+          providerName: prov.name,
+          peerDisplayName: peer.display_name,
+          modelLabel: mod.label || parsedPeerExternalModel.modelId,
+          isUnavailable: mod.available === false,
         };
       })()
-    : null;
+    : parsedExternalModel
+      ? (() => {
+          const prov = externalProviders.find(
+            (p) => p.id === parsedExternalModel.providerId && p.enabled,
+          );
+          if (!prov) return null;
+          const mod = prov.models.find(
+            (m) => m.id === parsedExternalModel.modelId,
+          );
+          return {
+            kind: "local_external" as const,
+            providerName: prov.name,
+            peerDisplayName: null as string | null,
+            modelLabel: mod?.label || parsedExternalModel.modelId,
+            isUnavailable: mod?.available === false,
+          };
+        })()
+      : null;
+
+  const openMobileRuntimeSheet = useCallback(() => {
+    const preferExternal =
+      isAnyExternalModelId(selectedModelId) ||
+      (localMeshCount === 0 && totalExternalCount > 0);
+    setMobileRuntimeTab(preferExternal ? "external" : "local_mesh");
+    setMobileExternalSearch("");
+    setMobileThinkingExpanded(false);
+    setMobileRuntimeSheetOpen(true);
+  }, [localMeshCount, selectedModelId, totalExternalCount]);
 
   const selectedPeer = onlineInferencePeers.find(
     (p) => p.node_id === targetNodeId,
@@ -1518,11 +1607,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     sup.loaded_model_id === selectedLocalModel.model_id;
 
   const showLocalModelControl =
+    selectedExternalEntry == null &&
     inventory.installed.length > 0 &&
     (targetNodeId === "local" || targetNodeId === "auto");
 
   const routeShortLabel = selectedExternalEntry
-    ? `${selectedExternalEntry.provider.name} · ${selectedExternalEntry.modelLabel}`
+    ? selectedExternalEntry.modelLabel
     : targetNodeId === "auto"
       ? electedConductor
         ? electedConductor.display_name
@@ -1532,6 +1622,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         : selectedPeer
           ? selectedPeer.display_name
           : "Auto";
+
+  const routeSubLabel = selectedExternalEntry
+    ? selectedExternalEntry.peerDisplayName
+      ? `via ${selectedExternalEntry.peerDisplayName}`
+      : selectedExternalEntry.providerName
+    : showLocalModelControl && selectedLocalModel
+      ? selectedLocalModel.display_name
+      : null;
 
   const routeStatusTone: SemanticTone = selectedExternalEntry
     ? selectedExternalEntry.isUnavailable
@@ -1575,8 +1673,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         selectedLocalModel,
         sup,
         externalProviders,
+        pairedPeers: fleet.paired_peers,
       }),
-    [selectedModelId, selectedLocalModel, sup, externalProviders],
+    [
+      selectedModelId,
+      selectedLocalModel,
+      sup,
+      externalProviders,
+      fleet.paired_peers,
+    ],
   );
 
   useEffect(() => {
@@ -1699,12 +1804,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       inventory={inventory}
       electedConductor={electedConductor}
       onlineInferencePeers={onlineInferencePeers}
+      pairedPeers={fleet.paired_peers}
       targetNodeId={targetNodeId}
       selectedModelId={selectedModelId}
       selectedLocalModel={selectedLocalModel}
       externalProviders={externalProviders}
-      showLocalModelControl={showLocalModelControl}
-      isLocalModelWarm={isLocalModelWarm}
       isModelBusy={isModelBusy}
       onSetTargetNodeId={onSetTargetNodeId}
       onSetSelectedModelId={onSetSelectedModelId}
@@ -1712,6 +1816,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       onLoadModel={onLoadModel}
       onOpenModelsSection={() => onSetSection("models")}
       onOpenProvidersSection={() => onSetSection("providers")}
+      onOpenMeshSection={() => onSetSection("mesh")}
     />
   );
 
@@ -2219,8 +2324,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </div>
                   )}
 
-                  {projects.length > 0 &&
-                    (inventory.installed.length > 0 || canServeRemotely) && (
+                  {projects.length > 0 && hasAnyInferenceRoute && (
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                         {[
                           `Summarize the architecture of ${activeProject?.name ?? "this project"}`,
@@ -2775,18 +2879,24 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       ? `Ask Agent in ${activeProject.name}…`
                       : composeMode === "plan" && activeProject
                         ? `Draft a plan for ${activeProject.name}…`
-                        : inventory.installed.length === 0 && !canServeRemotely
-                          ? "Install a GGUF model in Models or pair a peer in Network first…"
-                          : inventory.installed.length === 0 && canServeRemotely
-                            ? `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""} (via ${onlineInferencePeers[0].display_name})…`
-                            : `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""}…`
+                        : !hasAnyInferenceRoute
+                          ? "Add a model or external provider in Models, or pair a peer in Mesh first…"
+                          : selectedExternalEntry
+                            ? `Ask ${selectedExternalEntry.modelLabel}${
+                                selectedExternalEntry.peerDisplayName
+                                  ? ` (via ${selectedExternalEntry.peerDisplayName})`
+                                  : ""
+                              }…`
+                            : inventory.installed.length === 0 && canServeRemotely
+                              ? `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""} (via ${onlineInferencePeers[0].display_name})…`
+                              : `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""}…`
                 }
                 className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
               {/* Mobile Single-Row Controls (< sm) */}
               <div className="flex sm:hidden items-center justify-between gap-2 pt-1.5">
-                {inventory.installed.length === 0 && !canServeRemotely ? (
+                {!hasAnyInferenceRoute ? (
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
@@ -2808,7 +2918,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setMobileRuntimeSheetOpen(true)}
+                    onClick={openMobileRuntimeSheet}
                     className="inline-flex items-center gap-1.5 min-h-10 px-3 py-2 rounded-full border border-zinc-800/80 bg-zinc-950/80 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-5.75rem)]"
                   >
                     {projects.length > 0 && (
@@ -2823,6 +2933,21 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     )}
                     <StatusDot tone={routeStatusTone} />
                     <span className="truncate">{routeShortLabel}</span>
+                    {selectedExternalEntry &&
+                      !selectedExternalEntry.isUnavailable && (
+                        <MetaTag
+                          tone={
+                            selectedExternalEntry.kind === "peer_external"
+                              ? "emerald"
+                              : "violet"
+                          }
+                          mono
+                        >
+                          {selectedExternalEntry.kind === "peer_external"
+                            ? "Proxy"
+                            : "API"}
+                        </MetaTag>
+                      )}
                     {selectedExternalEntry?.isUnavailable && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[0.625rem] font-medium shrink-0">
                         Unavailable
@@ -2969,7 +3094,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   )}
 
                   {/* Route + Model Pill */}
-                  {inventory.installed.length === 0 && !canServeRemotely ? (
+                  {!hasAnyInferenceRoute ? (
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -3007,10 +3132,27 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <StatusDot tone={routeStatusTone} />
                         <span className="truncate font-mono">
                           {routeShortLabel}
-                          {showLocalModelControl && selectedLocalModel
-                            ? ` · ${selectedLocalModel.display_name}`
-                            : ""}
                         </span>
+                        {routeSubLabel && (
+                          <span className="text-[0.6875rem] text-zinc-400 truncate hidden md:inline">
+                            · {routeSubLabel}
+                          </span>
+                        )}
+                        {selectedExternalEntry &&
+                          !selectedExternalEntry.isUnavailable && (
+                            <MetaTag
+                              tone={
+                                selectedExternalEntry.kind === "peer_external"
+                                  ? "emerald"
+                                  : "violet"
+                              }
+                              mono
+                            >
+                              {selectedExternalEntry.kind === "peer_external"
+                                ? "Proxy"
+                                : "API"}
+                            </MetaTag>
+                          )}
                         {selectedExternalEntry?.isUnavailable && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[0.625rem] font-medium shrink-0">
                             Unavailable
@@ -3186,12 +3328,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         </div>
       </div>
 
-      {/* Mobile Unified Runtime Bottom Sheet (< sm) */}
+      {/* Mobile Unified Runtime Bottom Sheet (< sm) — Option A Tabbed Scope Picker */}
       {mobileRuntimeSheetOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Runtime and routing"
+          aria-label="Model and runtime"
           className="sm:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex flex-col justify-end"
           onClick={() => setMobileRuntimeSheetOpen(false)}
         >
@@ -3206,300 +3348,216 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   }
                 : undefined
             }
-            className="rounded-t-3xl border-t border-zinc-800 bg-zinc-900 px-4 pt-3 pb-6 safe-bottom shadow-2xl space-y-4 max-h-[85dvh] overflow-y-auto"
+            className="rounded-t-3xl border-t border-zinc-800 bg-zinc-900 shadow-2xl flex flex-col max-h-[86dvh] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className="touch-none -mx-4 -mt-3 px-4 pt-3 pb-1 cursor-grab active:cursor-grabbing"
-              onPointerDown={(e) => {
-                runtimeSheetDragRef.current = {
-                  pointerId: e.pointerId,
-                  startY: e.clientY,
-                };
-                try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                } catch {
-                  // Ignore if pointer capture is unavailable.
-                }
-              }}
-              onPointerMove={(e) => {
-                const drag = runtimeSheetDragRef.current;
-                if (!drag || drag.pointerId !== e.pointerId) return;
-                setRuntimeSheetDragY(Math.max(0, e.clientY - drag.startY));
-              }}
-              onPointerUp={(e) => {
-                const drag = runtimeSheetDragRef.current;
-                if (!drag || drag.pointerId !== e.pointerId) return;
-                const delta = Math.max(0, e.clientY - drag.startY);
-                runtimeSheetDragRef.current = null;
-                setRuntimeSheetDragY(0);
-                if (delta >= 72) {
-                  setMobileRuntimeSheetOpen(false);
-                }
-              }}
-              onPointerCancel={() => {
-                runtimeSheetDragRef.current = null;
-                setRuntimeSheetDragY(0);
-              }}
-            >
-              <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-zinc-100">
-                Runtime &amp; Routing
-              </span>
-              <button
-                type="button"
-                onClick={() => setMobileRuntimeSheetOpen(false)}
-                aria-label="Close runtime and routing sheet"
-                className="h-10 w-10 rounded-full border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
+            {/* Sticky Sheet Header */}
+            <div className="px-4 pt-3 pb-3 border-b border-zinc-800/80 space-y-3 shrink-0">
+              <div
+                className="touch-none -mx-4 -mt-3 px-4 pt-3 pb-1 cursor-grab active:cursor-grabbing"
+                onPointerDown={(e) => {
+                  runtimeSheetDragRef.current = {
+                    pointerId: e.pointerId,
+                    startY: e.clientY,
+                  };
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore if pointer capture is unavailable.
+                  }
+                }}
+                onPointerMove={(e) => {
+                  const drag = runtimeSheetDragRef.current;
+                  if (!drag || drag.pointerId !== e.pointerId) return;
+                  setRuntimeSheetDragY(Math.max(0, e.clientY - drag.startY));
+                }}
+                onPointerUp={(e) => {
+                  const drag = runtimeSheetDragRef.current;
+                  if (!drag || drag.pointerId !== e.pointerId) return;
+                  const delta = Math.max(0, e.clientY - drag.startY);
+                  runtimeSheetDragRef.current = null;
+                  setRuntimeSheetDragY(0);
+                  if (delta >= 72) {
+                    setMobileRuntimeSheetOpen(false);
+                  }
+                }}
+                onPointerCancel={() => {
+                  runtimeSheetDragRef.current = null;
+                  setRuntimeSheetDragY(0);
+                }}
               >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            {projects.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
-                  Execution Mode
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {MODE_OPTIONS.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => onSetComposeMode(m.id)}
-                      title={
-                        isAndroidWorkspaceActive && m.id === "agent"
-                          ? "Edit folder files (no shell, git, or MCP)"
-                          : m.description
-                      }
-                      className={`min-h-11 py-2.5 rounded-full border text-xs font-medium transition ${
-                        composeMode === m.id
-                          ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
-                          : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                {isAndroidWorkspaceActive && (
-                  <p className="text-[0.6875rem] text-zinc-500">
-                    Android folders allow file edits in Agent mode (no shell, git, or MCP).
-                  </p>
-                )}
+                <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
               </div>
-            )}
 
-            {showThinkingControl && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
-                    Thinking
-                  </span>
-                  {thinkingCaps.unprobed && (
-                    <span className="text-[0.625rem] text-zinc-500">
-                      Load to detect
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={`grid gap-2 ${
-                    thinkingCaps.options.length <= 3
-                      ? "grid-cols-3"
-                      : thinkingCaps.options.length === 4
-                        ? "grid-cols-4"
-                        : thinkingCaps.options.length === 5
-                          ? "grid-cols-5"
-                          : "grid-cols-4"
-                  }`}
-                >
-                  {thinkingCaps.options.map((lvl) => (
-                    <button
-                      key={lvl.id}
-                      type="button"
-                      onClick={() => onSetThinkingLevel(lvl.id)}
-                      className={`min-h-11 py-2.5 rounded-full border text-xs font-medium transition ${
-                        thinkingLevel === lvl.id
-                          ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
-                          : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
-                      }`}
-                    >
-                      {lvl.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
-                Route Execution To
-              </div>
-              <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-zinc-100">
+                  Model &amp; Runtime
+                </span>
                 <button
                   type="button"
-                  onClick={() => onSetTargetNodeId("auto")}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
-                    targetNodeId === "auto"
-                      ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
-                      : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
-                  }`}
+                  onClick={() => setMobileRuntimeSheetOpen(false)}
+                  aria-label="Close model and runtime sheet"
+                  className="h-9 w-9 rounded-full border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
                 >
-                  <div className="min-w-0">
-                    <div className="font-medium flex items-center gap-1.5">
-                      <StatusDot tone="emerald" />
-                      <span>Auto (Best Node)</span>
-                    </div>
-                    <div className="text-[0.6875rem] text-zinc-400 truncate">
-                      {electedConductor
-                        ? `Conductor: ${electedConductor.display_name}`
-                        : "Local or fastest idle LAN peer"}
-                    </div>
-                  </div>
-                  {targetNodeId === "auto" && (
-                    <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
-                  )}
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => onSetTargetNodeId("local")}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
-                    targetNodeId === "local"
-                      ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
-                      : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium flex items-center gap-1.5">
-                      <StatusDot
-                        tone={sup.state === "ready" ? "emerald" : "neutral"}
-                        className={sup.state === "ready" ? "" : "text-zinc-500"}
-                      />
-                      <span className="truncate">
-                        {status.display_name} (Local)
-                      </span>
-                    </div>
-                    <div className="text-[0.6875rem] text-zinc-400 truncate">
-                      {sup.loaded_model_name ||
-                        selectedLocalModel?.display_name ||
-                        "No local model loaded"}
-                    </div>
-                  </div>
-                  {targetNodeId === "local" && (
-                    <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
-                  )}
-                </button>
-
-                {onlineInferencePeers.map((peer) => (
-                  <button
-                    key={peer.node_id}
-                    type="button"
-                    onClick={() => onSetTargetNodeId(peer.node_id)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
-                      targetNodeId === peer.node_id
-                        ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
-                        : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium flex items-center gap-1.5">
-                        <StatusDot tone="emerald" />
-                        <span className="truncate">{peer.display_name}</span>
+              {/* Compact Mode + Thinking Bar */}
+              {(projects.length > 0 || showThinkingControl) && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                    {projects.length > 0 && (
+                      <div
+                        role="radiogroup"
+                        aria-label="Execution mode"
+                        className="inline-flex items-center rounded-full border border-zinc-800 bg-zinc-950 p-0.5 shrink-0"
+                      >
+                        {MODE_OPTIONS.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={composeMode === m.id}
+                            onClick={() => onSetComposeMode(m.id)}
+                            title={
+                              isAndroidWorkspaceActive && m.id === "agent"
+                                ? "Edit folder files (no shell, git, or MCP)"
+                                : m.description
+                            }
+                            className={`min-h-9 px-3 py-1 rounded-full text-xs transition ${
+                              composeMode === m.id
+                                ? "bg-violet-500/25 border border-violet-400/35 text-violet-200 font-semibold"
+                                : "border border-transparent text-zinc-400 font-medium"
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
                       </div>
-                      <div className="text-[0.6875rem] text-zinc-400 truncate font-mono">
-                        {peer.manifest?.compute.loaded_model || "LAN Peer"}
-                        {peer.manifest?.compute.bench_tok_per_sec
-                          ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
-                          : ""}
-                      </div>
-                    </div>
-                    {targetNodeId === peer.node_id && (
-                      <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
                     )}
-                  </button>
-                ))}
-              </div>
-            </div>
 
-            {showLocalModelControl && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
-                    Local Model
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileRuntimeSheetOpen(false);
-                      onSetSection("models");
-                    }}
-                    className="text-xs text-violet-300 hover:text-violet-200"
-                  >
-                    Manage →
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  {inventory.installed.map((m) => {
-                    const isSelected =
-                      m.model_id === selectedLocalModel?.model_id;
-                    const isWarm =
-                      sup.state === "ready" &&
-                      sup.loaded_model_id === m.model_id;
-                    return (
+                    {showThinkingControl && (
                       <button
-                        key={m.model_id}
                         type="button"
-                        onClick={() => onSetSelectedModelId(m.model_id)}
-                        className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
-                          isSelected
-                            ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
-                            : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
+                        onClick={() => {
+                          if (isBinaryThinkingToggle) {
+                            onSetThinkingLevel(
+                              thinkingLevel === "off" ? "on" : "off",
+                            );
+                          } else {
+                            setMobileThinkingExpanded((v) => !v);
+                          }
+                        }}
+                        aria-expanded={
+                          isBinaryThinkingToggle
+                            ? undefined
+                            : mobileThinkingExpanded
+                        }
+                        className={`inline-flex items-center gap-1.5 min-h-10 px-3 py-1.5 rounded-full border text-xs font-medium shrink-0 transition ${
+                          mobileThinkingExpanded ||
+                          (thinkingLevel !== "off" && thinkingLevel !== "auto")
+                            ? "border-violet-400/35 bg-violet-500/15 text-violet-200"
+                            : "border-zinc-800 bg-zinc-950 text-zinc-300"
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="font-medium truncate">
-                            {m.display_name}
-                          </div>
-                          <div className="text-[0.6875rem] text-zinc-400 font-mono">
-                            {m.quantization}
-                            {isWarm ? ` · Warm (${sup.backend})` : ""}
-                          </div>
-                        </div>
-                        {isWarm ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
-                        ) : isSelected ? (
-                          <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
-                        ) : null}
+                        <Brain className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {THINKING_LEVEL_LABELS[thinkingLevel] ?? thinkingLevel}
+                        </span>
+                        {!isBinaryThinkingToggle && (
+                          <ChevronDown
+                            className={`h-3 w-3 opacity-70 transition-transform ${
+                              mobileThinkingExpanded ? "rotate-180" : ""
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
                       </button>
-                    );
-                  })}
-                </div>
-
-                {selectedLocalModel && !isLocalModelWarm && (
-                  <button
-                    type="button"
-                    disabled={isModelBusy === selectedLocalModel.model_id}
-                    onClick={() => {
-                      onLoadModel(selectedLocalModel.model_id);
-                      setMobileRuntimeSheetOpen(false);
-                    }}
-                    className="w-full mt-1 inline-flex items-center justify-center gap-1.5 min-h-11 px-4 py-2.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                  >
-                    {isModelBusy === selectedLocalModel.model_id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    Load {selectedLocalModel.display_name} Locally
-                  </button>
-                )}
-              </div>
-            )}
+                  </div>
+
+                  {isAndroidWorkspaceActive && projects.length > 0 && (
+                    <p className="text-[0.6875rem] text-zinc-500">
+                      Android folders allow file edits in Agent mode (no shell, git, or MCP).
+                    </p>
+                  )}
+
+                  {showThinkingControl &&
+                    !isBinaryThinkingToggle &&
+                    mobileThinkingExpanded && (
+                      <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2">
+                        <div className="flex items-center justify-between px-1">
+                          <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
+                            Thinking Effort
+                          </span>
+                          {thinkingCaps.unprobed && (
+                            <span className="text-[0.625rem] text-zinc-500">
+                              Load to detect
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {thinkingCaps.options.map((lvl) => (
+                            <button
+                              key={lvl.id}
+                              type="button"
+                              onClick={() => {
+                                onSetThinkingLevel(lvl.id);
+                                setMobileThinkingExpanded(false);
+                              }}
+                              className={`min-h-9 px-3 py-1 rounded-full border text-xs transition ${
+                                thinkingLevel === lvl.id
+                                  ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
+                                  : "border-zinc-800 bg-zinc-900/70 text-zinc-400 font-medium"
+                              }`}
+                            >
+                              {lvl.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                </div>
+              )}
+
+              {/* Option A Segmented Scope Tabs */}
+              <RuntimeSelectorTabsHeader
+                activeTab={mobileRuntimeTab}
+                onChangeTab={setMobileRuntimeTab}
+                isExternalSelected={isAnyExternalModelId(selectedModelId)}
+                localMeshCount={localMeshCount}
+                externalCount={totalExternalCount}
+              />
+            </div>
+
+            {/* Scrollable Tab Body */}
+            <div className="px-4 pt-3 pb-6 safe-bottom overflow-y-auto flex-1 min-h-0">
+              <RuntimeSelectorBody
+                variant="mobile"
+                activeTab={mobileRuntimeTab}
+                externalSearch={mobileExternalSearch}
+                onSetExternalSearch={setMobileExternalSearch}
+                status={status}
+                sup={sup}
+                inventory={inventory}
+                electedConductor={electedConductor}
+                onlineInferencePeers={onlineInferencePeers}
+                pairedPeers={fleet.paired_peers}
+                targetNodeId={targetNodeId}
+                selectedModelId={selectedModelId}
+                selectedLocalModel={selectedLocalModel}
+                externalProviders={externalProviders}
+                isModelBusy={isModelBusy}
+                onSetTargetNodeId={onSetTargetNodeId}
+                onSetSelectedModelId={onSetSelectedModelId}
+                onClose={() => setMobileRuntimeSheetOpen(false)}
+                onLoadModel={onLoadModel}
+                onOpenModelsSection={() => onSetSection("models")}
+                onOpenProvidersSection={() => onSetSection("providers")}
+                onOpenMeshSection={() => onSetSection("mesh")}
+              />
+            </div>
           </div>
         </div>
       )}

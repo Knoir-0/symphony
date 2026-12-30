@@ -11,8 +11,9 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::Value;
 use symphony_core::domain::{
-    ChatAttachmentInput, GoalDetailBundle, MessageRole, ModelTier, NodeCapability, NodeId,
-    RegisteredWorkspace, ThinkingLevel,
+    format_external_model_id, format_peer_external_model_id, parse_external_model_id,
+    parse_peer_external_model_id, ChatAttachmentInput, GoalDetailBundle, MessageRole, ModelTier,
+    NodeCapability, NodeId, RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
@@ -181,6 +182,15 @@ pub(crate) fn sanitize_remote_model_hint(
     model_id_hint: Option<&str>,
 ) -> Option<String> {
     let hint = model_id_hint.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some((provider_id, upstream_model)) = parse_external_model_id(hint) {
+        let exposed = peer.shared_external_providers.iter().any(|p| {
+            p.id == provider_id
+                && p.models
+                    .iter()
+                    .any(|m| m.id == upstream_model && m.enabled && m.available)
+        });
+        return exposed.then(|| hint.to_string());
+    }
     if peer.manifest.compute.loaded_model.as_deref() == Some(hint)
         || peer.cached_models.iter().any(|m| m.model_id == hint)
     {
@@ -195,6 +205,11 @@ pub(crate) enum InferenceRoute {
     Local,
     Remote(NodeId),
     External {
+        provider_id: String,
+        model_id: String,
+    },
+    RemoteExternal {
+        peer_id: NodeId,
         provider_id: String,
         model_id: String,
     },
@@ -262,9 +277,39 @@ pub(crate) async fn resolve_inference_route_for_modalities(
     needs_vision: bool,
     needs_audio: bool,
 ) -> Result<InferenceRoute> {
+    let local_cfg = mesh.inner.runtime.node_config()?;
+
+    if let Some((peer_node_str, provider_id, upstream_model)) = model_id_hint
+        .map(str::trim)
+        .and_then(parse_peer_external_model_id)
+    {
+        if peer_node_str == local_cfg.node_id.as_str() {
+            return Ok(InferenceRoute::External {
+                provider_id: provider_id.to_string(),
+                model_id: upstream_model.to_string(),
+            });
+        }
+        let peer_id = NodeId::new(peer_node_str)?;
+        let is_online = mesh
+            .inner
+            .live_peers
+            .read()
+            .ok()
+            .and_then(|g| g.get(&peer_id).map(|p| p.online))
+            .unwrap_or(false);
+        if !is_online {
+            let _ = mesh.sync_peers_now().await;
+        }
+        return Ok(InferenceRoute::RemoteExternal {
+            peer_id,
+            provider_id: provider_id.to_string(),
+            model_id: upstream_model.to_string(),
+        });
+    }
+
     if let Some((provider_id, upstream_model)) = model_id_hint
         .map(str::trim)
-        .and_then(symphony_core::domain::parse_external_model_id)
+        .and_then(parse_external_model_id)
     {
         return Ok(InferenceRoute::External {
             provider_id: provider_id.to_string(),
@@ -272,7 +317,6 @@ pub(crate) async fn resolve_inference_route_for_modalities(
         });
     }
 
-    let local_cfg = mesh.inner.runtime.node_config()?;
     let sup = mesh.inner.runtime.supervisor().status().await;
     let local_can_run = local_node_can_run_inference(&mesh.inner.runtime, sup.state);
     let local_caps_ok = if sup.state == SupervisorState::Ready {
@@ -520,8 +564,21 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                     Ok(out)
                 }
                 InferenceRoute::Remote(peer_id) => {
-                    self.complete_turn_remote(peer_id, messages, openai_tools)
+                    self.complete_turn_remote(peer_id, None, messages, openai_tools)
                         .await
+                }
+                InferenceRoute::RemoteExternal {
+                    peer_id,
+                    provider_id,
+                    model_id,
+                } => {
+                    let proxy_hint = format_external_model_id(provider_id, model_id);
+                    let mut out = self
+                        .complete_turn_remote(peer_id, Some(proxy_hint), messages, openai_tools)
+                        .await?;
+                    out.model_id =
+                        format_peer_external_model_id(peer_id.as_str(), provider_id, model_id);
+                    Ok(out)
                 }
                 InferenceRoute::External {
                     provider_id,
@@ -575,6 +632,7 @@ impl RoutedChatLlmAdapter {
     async fn complete_turn_remote(
         &self,
         peer_id: &NodeId,
+        explicit_model_override: Option<String>,
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<Value>,
     ) -> Result<ToolChatCompletionOutput> {
@@ -600,8 +658,8 @@ impl RoutedChatLlmAdapter {
         let (client, base_url) =
             build_mtls_http_client(&local_identity, Some(peer_id), peer_entry.endpoint)?;
 
-        let remote_model_hint =
-            sanitize_remote_model_hint(&peer_entry, self.model_id_hint.as_deref());
+        let remote_model_hint = explicit_model_override
+            .or_else(|| sanitize_remote_model_hint(&peer_entry, self.model_id_hint.as_deref()));
         let compat_messages = flatten_agent_messages_for_compat(&messages);
 
         if let Ok(mut active) = self.mesh.inner.active_remote_chat_peers.lock() {
@@ -946,7 +1004,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 .unwrap_or((false, false));
             peer_caps.0 || peer_caps.1 || needs_vision || needs_audio
         }
-        InferenceRoute::External { .. } => true,
+        InferenceRoute::External { .. } | InferenceRoute::RemoteExternal { .. } => true,
     };
 
     let persisted_attachments = persist_chat_attachments(runtime.paths(), &attachments)?;
@@ -1130,6 +1188,29 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                         .into_iter()
                         .find(|m| m.id == *model_id)
                         .and_then(|m| m.context_length)
+                })
+                .filter(|&c| c > 0)
+                .unwrap_or(128_000);
+            (ctx, Some(ModelTier::Large))
+        }
+        InferenceRoute::RemoteExternal {
+            peer_id,
+            provider_id,
+            model_id,
+        } => {
+            let ctx = mesh
+                .inner
+                .live_peers
+                .read()
+                .ok()
+                .and_then(|g| {
+                    g.get(peer_id).and_then(|peer| {
+                        peer.shared_external_providers
+                            .iter()
+                            .find(|p| p.id == *provider_id)
+                            .and_then(|p| p.models.iter().find(|m| m.id == *model_id))
+                            .and_then(|m| m.context_length)
+                    })
                 })
                 .filter(|&c| c > 0)
                 .unwrap_or(128_000);
@@ -1963,7 +2044,19 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "auto");
 
-    if (clean_target == Some("local") || clean_target == Some(local_cfg.node_id.as_str()))
+    let parsed_peer_ext = model_id_hint
+        .as_deref()
+        .map(str::trim)
+        .and_then(parse_peer_external_model_id);
+    let is_external_hint = parsed_peer_ext.is_some()
+        || model_id_hint
+            .as_deref()
+            .map(str::trim)
+            .and_then(parse_external_model_id)
+            .is_some();
+
+    if !is_external_hint
+        && (clean_target == Some("local") || clean_target == Some(local_cfg.node_id.as_str()))
         && !local_can_run
     {
         return Err(SymphonyError::Validation(
@@ -2021,20 +2114,34 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         Some("local") => Some(local_cfg.node_id.to_string()),
         Some(other) => Some(other.to_string()),
     };
-    let forwarded_model_hint = match forwarded_target.as_deref() {
-        Some(t) if t == local_cfg.node_id.as_str() => model_id_hint.clone(),
-        Some(t) if t == owner_id.as_str() => {
-            sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref())
+    let forwarded_model_hint = if let Some((peer_node_str, provider_id, upstream_model)) =
+        parsed_peer_ext
+    {
+        if peer_node_str == owner_id.as_str() {
+            Some(format_external_model_id(provider_id, upstream_model))
+        } else {
+            Some(format_peer_external_model_id(
+                peer_node_str,
+                provider_id,
+                upstream_model,
+            ))
         }
-        None => sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref()),
-        Some(other_id) => {
-            if let Ok(pid) = NodeId::new(other_id) {
-                mesh.inner.live_peers.read().ok().and_then(|g| {
-                    g.get(&pid)
-                        .and_then(|p| sanitize_remote_model_hint(p, model_id_hint.as_deref()))
-                })
-            } else {
-                None
+    } else {
+        match forwarded_target.as_deref() {
+            Some(t) if t == local_cfg.node_id.as_str() => model_id_hint.clone(),
+            Some(t) if t == owner_id.as_str() => {
+                sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref())
+            }
+            None => sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref()),
+            Some(other_id) => {
+                if let Ok(pid) = NodeId::new(other_id) {
+                    mesh.inner.live_peers.read().ok().and_then(|g| {
+                        g.get(&pid)
+                            .and_then(|p| sanitize_remote_model_hint(p, model_id_hint.as_deref()))
+                    })
+                } else {
+                    None
+                }
             }
         }
     };

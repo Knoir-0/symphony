@@ -27,6 +27,7 @@ use symphony_core::crypto::{MeshCredentialStore, MeshCredentials, NodeIdentity};
 use symphony_core::domain::{
     ActiveAutomationRunSnapshot, AutomationRun, AutomationTriggerSource, CapabilityManifest,
     IdlePolicyConfig, NodeCapability, NodeId, NodeLifecycleState, PeerSyncScope, PlatformTarget,
+    SharedExternalProvider,
 };
 use symphony_core::protocol::{MdnsTxtRecord, YieldEvent, DEFAULT_MESH_PORT, MDNS_SERVICE_TYPE};
 use symphony_core::{Result, SymphonyError};
@@ -178,6 +179,8 @@ pub struct PairedPeerStatusView {
     pub manifest: Option<CapabilityManifest>,
     pub cached_models: Vec<LanCachedModelBlob>,
     #[serde(default)]
+    pub shared_external_providers: Vec<SharedExternalProvider>,
+    #[serde(default)]
     pub sync_scope: PeerSyncScope,
     #[serde(default)]
     pub remote_sync_scope: PeerSyncScope,
@@ -229,6 +232,7 @@ pub(crate) struct LivePeerEntry {
     pub(crate) is_ca_issuer: bool,
     pub(crate) manifest: CapabilityManifest,
     pub(crate) cached_models: Vec<LanCachedModelBlob>,
+    pub(crate) shared_external_providers: Vec<SharedExternalProvider>,
     pub(crate) online: bool,
     pub(crate) latency_ms: Option<u32>,
     pub(crate) last_seen_at: DateTime<Utc>,
@@ -740,6 +744,7 @@ impl MeshManager {
                                 is_ca_issuer: false,
                                 manifest,
                                 cached_models: Vec::new(),
+                                shared_external_providers: Vec::new(),
                                 online: false,
                                 latency_ms: None,
                                 last_seen_at: p.last_seen_at,

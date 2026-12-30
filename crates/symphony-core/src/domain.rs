@@ -1995,6 +1995,10 @@ fn default_automation_enabled() -> bool {
 /// `provider:<provider_id>:<upstream_model_id>`.
 pub const EXTERNAL_MODEL_PREFIX: &str = "provider:";
 
+/// Prefix used in `model_id` strings to identify a LAN-proxied external AI provider model hosted
+/// by a paired peer: `peer_provider:<peer_node_id>:<provider_id>:<upstream_model_id>`.
+pub const PEER_EXTERNAL_MODEL_PREFIX: &str = "peer_provider:";
+
 /// Formats a canonical external model identifier for Orchestrate/Automations routing.
 pub fn format_external_model_id(provider_id: &str, model_id: &str) -> String {
     format!("{EXTERNAL_MODEL_PREFIX}{provider_id}:{model_id}")
@@ -2008,6 +2012,27 @@ pub fn parse_external_model_id(raw: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((provider_id, model_id))
+}
+
+/// Formats a canonical LAN-proxied external model identifier routed through a paired peer.
+pub fn format_peer_external_model_id(
+    peer_node_id: &str,
+    provider_id: &str,
+    model_id: &str,
+) -> String {
+    format!("{PEER_EXTERNAL_MODEL_PREFIX}{peer_node_id}:{provider_id}:{model_id}")
+}
+
+/// Parses `peer_provider:<peer_node_id>:<provider_id>:<upstream_model_id>` into
+/// `(peer_node_id, provider_id, upstream_model_id)`.
+pub fn parse_peer_external_model_id(raw: &str) -> Option<(&str, &str, &str)> {
+    let rest = raw.strip_prefix(PEER_EXTERNAL_MODEL_PREFIX)?;
+    let (peer_node_id, after_peer) = rest.split_once(':')?;
+    let (provider_id, model_id) = after_peer.split_once(':')?;
+    if peer_node_id.is_empty() || provider_id.is_empty() || model_id.is_empty() {
+        return None;
+    }
+    Some((peer_node_id, provider_id, model_id))
 }
 
 /// Masks a raw API key for safe display in UI and logs without exposing secret material.
@@ -2075,6 +2100,48 @@ fn default_provider_model_supports_tools() -> bool {
 
 fn default_provider_model_available() -> bool {
     true
+}
+
+/// Metadata-only summary of an external AI provider shared with paired LAN peers when
+/// [`ExternalProviderPolicy::share_with_lan`] is enabled.
+///
+/// Intentionally omits API keys, key masks, base URLs, and error strings so secrets never leave
+/// the host device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedExternalProvider {
+    pub id: String,
+    pub name: String,
+    pub protocol: ExternalProviderProtocol,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    #[serde(default)]
+    pub models: Vec<ExternalProviderModel>,
+}
+
+impl SharedExternalProvider {
+    /// Builds a shareable metadata summary from a local provider config if enabled and exposing
+    /// at least one enabled, available model.
+    pub fn from_config(cfg: &ExternalProviderConfig) -> Option<Self> {
+        if !cfg.enabled {
+            return None;
+        }
+        let models: Vec<ExternalProviderModel> = cfg
+            .models
+            .iter()
+            .filter(|m| m.enabled && m.available)
+            .cloned()
+            .collect();
+        if models.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: cfg.id.clone(),
+            name: cfg.name.clone(),
+            protocol: cfg.protocol,
+            latency_ms: cfg.latency_ms,
+            models,
+        })
+    }
 }
 
 /// Persisted external AI provider configuration (secrets are stored out-of-band in `SecretStore`).

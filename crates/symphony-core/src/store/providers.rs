@@ -303,7 +303,96 @@ impl SymphonyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{format_external_model_id, mask_api_key, parse_external_model_id};
+    use crate::domain::{
+        format_external_model_id, format_peer_external_model_id, mask_api_key,
+        parse_external_model_id, parse_peer_external_model_id, SharedExternalProvider,
+    };
+
+    #[test]
+    fn peer_external_model_id_and_shared_provider_summary() {
+        let peer_id = format_peer_external_model_id("node_mac_studio", "ollama", "qwen3:32b");
+        assert_eq!(peer_id, "peer_provider:node_mac_studio:ollama:qwen3:32b");
+        assert_eq!(
+            parse_peer_external_model_id(&peer_id),
+            Some(("node_mac_studio", "ollama", "qwen3:32b"))
+        );
+        assert_eq!(
+            parse_peer_external_model_id("provider:ollama:qwen3:32b"),
+            None
+        );
+        assert_eq!(
+            parse_peer_external_model_id("peer_provider::ollama:qwen3"),
+            None
+        );
+        assert_eq!(
+            parse_peer_external_model_id("peer_provider:node::qwen3"),
+            None
+        );
+        assert_eq!(
+            parse_peer_external_model_id("peer_provider:node:ollama:"),
+            None
+        );
+
+        let now = Utc::now();
+        let mut cfg = ExternalProviderConfig {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            preset: "openai".into(),
+            protocol: ExternalProviderProtocol::OpenAiCompatible,
+            base_url: "https://api.openai.com/v1".into(),
+            key_mask: Some("sk-pro•••1234".into()),
+            has_api_key: true,
+            enabled: true,
+            status: ExternalProviderStatus::Connected,
+            last_error: None,
+            latency_ms: Some(120),
+            models: vec![
+                ExternalProviderModel {
+                    id: "gpt-enabled".into(),
+                    label: "GPT Enabled".into(),
+                    context_length: Some(128_000),
+                    enabled: true,
+                    supports_vision: true,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    thinking_levels: None,
+                    available: true,
+                },
+                ExternalProviderModel {
+                    id: "gpt-disabled".into(),
+                    label: "GPT Disabled".into(),
+                    context_length: Some(128_000),
+                    enabled: false,
+                    supports_vision: false,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    thinking_levels: None,
+                    available: true,
+                },
+                ExternalProviderModel {
+                    id: "gpt-unavailable".into(),
+                    label: "GPT Unavailable".into(),
+                    context_length: Some(128_000),
+                    enabled: true,
+                    supports_vision: false,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    thinking_levels: None,
+                    available: false,
+                },
+            ],
+            created_at: now,
+            updated_at: now,
+        };
+
+        let shared = SharedExternalProvider::from_config(&cfg).expect("shareable provider");
+        assert_eq!(shared.id, "openai");
+        assert_eq!(shared.models.len(), 1);
+        assert_eq!(shared.models[0].id, "gpt-enabled");
+
+        cfg.enabled = false;
+        assert!(SharedExternalProvider::from_config(&cfg).is_none());
+    }
 
     #[test]
     fn external_provider_store_crud_and_policy_roundtrip() {

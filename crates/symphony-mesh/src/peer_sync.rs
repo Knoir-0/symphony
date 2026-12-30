@@ -14,7 +14,8 @@ use symphony_core::domain::{
     smooth_tok_per_sec, ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle,
     AutomationSyncDigest, CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch,
     GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PeerSyncScope,
-    PlatformTarget, RegisteredWorkspace, WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
+    PlatformTarget, RegisteredWorkspace, SharedExternalProvider, WorkspaceMemorySyncBundle,
+    WorkspaceMemorySyncDigest,
 };
 use symphony_core::permissions::{PermissionSyncBundle, PermissionSyncDigest};
 use symphony_core::protocol::{SignedCapabilityManifest, YieldEvent, DEFAULT_MESH_PORT};
@@ -1361,6 +1362,21 @@ impl MeshInner {
         }
     }
 
+    pub(crate) fn list_shareable_external_providers(&self) -> Vec<SharedExternalProvider> {
+        let Ok(policy) = self.runtime.get_external_provider_policy() else {
+            return Vec::new();
+        };
+        if !policy.share_with_lan {
+            return Vec::new();
+        }
+        self.runtime
+            .list_external_providers()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(SharedExternalProvider::from_config)
+            .collect()
+    }
+
     pub(crate) async fn build_local_announcement(&self) -> Result<NodeAnnouncementBundle> {
         self.build_local_announcement_for_scope(PeerSyncScope::ComputeAndWorkspaces)
             .await
@@ -1449,6 +1465,7 @@ impl MeshInner {
                 Vec::new()
             },
             granted_sync_scope: scope,
+            shared_external_providers: self.list_shareable_external_providers(),
         })
     }
 
@@ -1462,6 +1479,7 @@ impl MeshInner {
         platform: PlatformTarget,
         is_ca_issuer: bool,
         cached_models: Vec<LanCachedModelBlob>,
+        shared_external_providers: Option<Vec<SharedExternalProvider>>,
         peer_workspaces: Vec<RegisteredWorkspace>,
         reconcile_workspaces: bool,
         latency_ms: Option<u32>,
@@ -1534,6 +1552,9 @@ impl MeshInner {
             let prev_latency = prev.and_then(|p| p.latency_ms);
             let prev_inbound = prev.and_then(|p| p.last_inbound_at);
             let prev_models = prev.map(|p| p.cached_models.clone()).unwrap_or_default();
+            let prev_shared_external_providers = prev
+                .map(|p| p.shared_external_providers.clone())
+                .unwrap_or_default();
             let prev_completed_at = prev.and_then(|p| p.last_subtask_completed_at);
             let prev_state = prev.map(|p| p.manifest.state);
             let prev_outbound_probe_failing =
@@ -1561,6 +1582,8 @@ impl MeshInner {
                     } else {
                         cached_models
                     },
+                    shared_external_providers: shared_external_providers
+                        .unwrap_or(prev_shared_external_providers),
                     online: true,
                     latency_ms: latency_ms.or(prev_latency),
                     last_seen_at: now,
@@ -1950,6 +1973,7 @@ impl MeshManager {
             joined.issuer_platform,
             true,
             Vec::new(),
+            None,
             accepted_issuer_workspaces,
             !joiner_sync_scope.allows_workspaces(),
             None,
@@ -2299,6 +2323,7 @@ impl MeshManager {
             remote_bundle.platform,
             remote_bundle.is_ca_issuer,
             remote_bundle.cached_models,
+            Some(remote_bundle.shared_external_providers),
             accepted_workspaces,
             true,
             rtt_ms,
@@ -2414,6 +2439,11 @@ impl MeshManager {
                     is_ca_issuer: live.is_ca_issuer,
                     manifest: Some(live.manifest.clone()),
                     cached_models: live.cached_models.clone(),
+                    shared_external_providers: if live.online {
+                        live.shared_external_providers.clone()
+                    } else {
+                        Vec::new()
+                    },
                     sync_scope: sp.sync_scope,
                     remote_sync_scope: live.remote_sync_scope,
                     last_seen_at: live.last_seen_at,
@@ -2435,6 +2465,7 @@ impl MeshManager {
                     is_ca_issuer: false,
                     manifest: sp.last_manifest,
                     cached_models: Vec::new(),
+                    shared_external_providers: Vec::new(),
                     sync_scope: sp.sync_scope,
                     remote_sync_scope: PeerSyncScope::ComputeAndWorkspaces,
                     last_seen_at: sp.last_seen_at,
@@ -2469,6 +2500,11 @@ impl MeshManager {
                     is_ca_issuer: live.is_ca_issuer,
                     manifest: Some(live.manifest.clone()),
                     cached_models: live.cached_models.clone(),
+                    shared_external_providers: if live.online {
+                        live.shared_external_providers.clone()
+                    } else {
+                        Vec::new()
+                    },
                     sync_scope: local_scope,
                     remote_sync_scope: live.remote_sync_scope,
                     last_seen_at: live.last_seen_at,

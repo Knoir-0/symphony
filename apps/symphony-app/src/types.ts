@@ -292,6 +292,7 @@ export interface PairedPeerStatusView {
   is_ca_issuer: boolean;
   manifest: CapabilityManifest | null;
   cached_models: LanCachedModelBlob[];
+  shared_external_providers?: SharedExternalProvider[];
   sync_scope: PeerSyncScope;
   remote_sync_scope: PeerSyncScope;
   last_seen_at: string;
@@ -1045,6 +1046,14 @@ export interface ExternalProviderModel {
   supports_reasoning?: boolean;
   thinking_levels?: ThinkingLevel[] | null;
   available?: boolean;
+}
+
+export interface SharedExternalProvider {
+  id: string;
+  name: string;
+  protocol: ExternalProviderProtocol;
+  latency_ms?: number | null;
+  models: ExternalProviderModel[];
 }
 
 export interface ExternalProviderConfig {
