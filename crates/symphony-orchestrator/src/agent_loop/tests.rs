@@ -1051,6 +1051,40 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                     .collect())
             })
         }
+
+        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+            Box::pin(async {
+                Ok(MeshStatusReport {
+                    local_node_id: "node_local".into(),
+                    local_display_name: "MacBook".into(),
+                    devices: vec![MeshDeviceStatus {
+                        node_id: "node_peer".into(),
+                        display_name: "Mac Studio".into(),
+                        online: true,
+                        platform: Some(PlatformTarget::LinuxX86_64),
+                        state: Some(NodeLifecycleState::ModelWarm),
+                        share_enabled: true,
+                        available_for_work: true,
+                        capabilities: vec![NodeCapability::Inference],
+                        loaded_model: Some("qwen-32b".into()),
+                        has_cached_models: true,
+                        param_billions: 32,
+                        context_length: 32_768,
+                        bench_tok_per_sec: 55.0,
+                        free_mem_mb: 24_000,
+                        on_ac: Some(true),
+                        battery_pct: None,
+                        thermal: Some(ThermalStatus::Nominal),
+                        peak_silicon_temp_c: Some(50.0),
+                        battery_temp_c: None,
+                        in_flight_slots: 0,
+                        max_slots: 1,
+                        peer_profile: None,
+                    }],
+                    active_delegations: Vec::new(),
+                })
+            })
+        }
     }
 
     struct BgDelegationLlm {
@@ -1164,6 +1198,166 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
 
     assert!(llm.saw_peer_result.load(Ordering::SeqCst));
     assert!(res.final_content.contains("Delegation complete"));
+}
+
+#[tokio::test]
+async fn delegate_subtasks_runs_synchronously_when_solo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Solo delegation", "Run solo subtask", None)
+        .unwrap();
+
+    struct SoloDelegationPort;
+    impl SubagentDelegationPort for SoloDelegationPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        allow_writes: s.allow_writes,
+                        content: "Solo isolated findings".into(),
+                        responder_display_name: "MacBook".into(),
+                        model_id: "qwen-32b".into(),
+                        tok_per_sec: 45.0,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
+                        yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
+                    })
+                    .collect())
+            })
+        }
+    }
+
+    struct SoloDelegationLlm {
+        step: AtomicUsize,
+        saw_inline_result: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for SoloDelegationLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let s = self.step.fetch_add(1, Ordering::SeqCst);
+                match s {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "d-solo".into(),
+                            name: "delegate_subtasks".into(),
+                            arguments: json!({
+                                "background": true,
+                                "subtasks": [{ "title": "Audit auth", "prompt": "Check auth flow" }]
+                            }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                        ..Default::default()
+                    }),
+                    _ => {
+                        if messages.iter().any(|m| {
+                            m.role == "tool"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| {
+                                        c.contains("Solo isolated findings")
+                                            && !c.contains("MacBook")
+                                            && !c.contains("tok/s")
+                                    })
+                                    .unwrap_or(false)
+                        }) {
+                            self.saw_inline_result.store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Solo delegation done.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                            ..Default::default()
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        max_turns: Some(5),
+        context_length: Some(16_384),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: Some(10),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(SoloDelegationPort);
+    let llm = SoloDelegationLlm {
+        step: AtomicUsize::new(0),
+        saw_inline_result: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+    let mut events = Vec::new();
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Audit auth solo",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| events.push(ev),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "Solo delegation done.");
+    assert!(llm.saw_inline_result.load(Ordering::SeqCst));
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, AgentLoopEvent::ToolBackgrounded { .. })),
+        "solo delegate_subtasks must run synchronously without detaching"
+    );
 }
 
 #[tokio::test]
@@ -2159,17 +2353,16 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     .unwrap();
     let sys_agent = captured_agent.lock().unwrap().clone();
     let user_agent = captured_agent_user.lock().unwrap().clone();
-    assert!(sys_agent.contains("Mesh Orchestration:"));
+    assert!(sys_agent.contains("Subagent Delegation (`delegate_subtasks`):"));
+    assert!(sys_agent.contains("fresh-context subagents"));
     assert!(!sys_agent.contains("Live Mesh Fleet:"));
-    assert!(user_agent.contains(
-        "1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b, 32768 ctx, 55.0 tok/s, uncalibrated))"
-    ));
-    assert!(user_agent.contains("Uncalibrated Peer Probing:"));
+    assert!(!user_agent.contains("Live Mesh Fleet:"));
+    assert!(!user_agent.contains("Linux GPU Rig"));
+    assert!(!user_agent.contains("Uncalibrated Peer Probing:"));
     assert!(!user_agent.contains("Edge/Mobile Peer Sizing"));
-    assert!(sys_agent.contains("proactively fan out self-contained subagents in parallel"));
     assert!(!sys_agent.contains("manage_goal"));
 
-    // 2. Plan mode (read_only=true) -> keeps proactive delegate_subtasks, omits escalate_to_coding_goal.
+    // 2. Plan mode (read_only=true) -> keeps mesh-agnostic delegate_subtasks guidance.
     let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
     let captured_plan_user = Arc::new(std::sync::Mutex::new(String::new()));
     let llm_plan = CaptureSystemPromptLlm {
@@ -2201,11 +2394,11 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     .await
     .unwrap();
     let sys_plan = captured_plan.lock().unwrap().clone();
-    assert!(sys_plan.contains("Mesh Orchestration:"));
-    assert!(sys_plan.contains("proactively fan out self-contained subagents in parallel"));
+    assert!(sys_plan.contains("Subagent Delegation (`delegate_subtasks`):"));
+    assert!(sys_plan.contains("fresh-context subagents"));
     assert!(!sys_plan.contains("- Autonomous Coding Goals ("));
 
-    // 3. No remote peers online -> warns local-only in turn_context while keeping messages[0] identical!
+    // 3. No remote peers online -> messages[0] stays identical and turn_context exposes no peer status!
     let captured_local = Arc::new(std::sync::Mutex::new(String::new()));
     let captured_local_user = Arc::new(std::sync::Mutex::new(String::new()));
     let llm_local = CaptureSystemPromptLlm {
@@ -2239,7 +2432,8 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         sys_agent, sys_local,
         "messages[0] must remain byte-identical regardless of live mesh peer availability"
     );
-    assert!(user_local.contains("No remote peers are currently online (local node only)"));
+    assert!(!user_local.contains("Live Mesh Fleet:"));
+    assert!(!user_local.contains("No remote peers"));
     assert!(!user_local.contains("Current Mode:"));
 }
 
@@ -2700,7 +2894,15 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
     .await;
 
     assert!(out.success);
-    assert!(out.output.contains("[Routing: Android failed (HTTP 500)]"));
+    assert!(out.output.contains("### Subagent 1: Build game (write)"));
+    assert!(out
+        .output
+        .contains("### Subagent 2: Read-only review (read-only)"));
+    assert!(!out.output.contains("[Routing:"));
+    assert!(!out.output.contains("Android"));
+    assert!(!out.output.contains("macOS"));
+    assert!(!out.output.contains("qwen4-35b"));
+    assert!(!out.output.contains("tok/s"));
 
     let specs = captured.lock().unwrap();
     assert_eq!(specs.len(), 2);
@@ -3144,7 +3346,30 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
                 Ok(MeshStatusReport {
                     local_node_id: "node_conductor".into(),
                     local_display_name: "macOS".into(),
-                    devices: Vec::new(),
+                    devices: vec![MeshDeviceStatus {
+                        node_id: "node_android".into(),
+                        display_name: "Android".into(),
+                        online: true,
+                        platform: Some(PlatformTarget::Android),
+                        state: Some(NodeLifecycleState::ModelWarm),
+                        share_enabled: true,
+                        available_for_work: true,
+                        capabilities: vec![NodeCapability::Inference],
+                        loaded_model: Some("gemma-4-e4b".into()),
+                        has_cached_models: true,
+                        param_billions: 4,
+                        context_length: 8_192,
+                        bench_tok_per_sec: 14.0,
+                        free_mem_mb: 4_000,
+                        on_ac: Some(true),
+                        battery_pct: Some(90),
+                        thermal: Some(ThermalStatus::Nominal),
+                        peak_silicon_temp_c: None,
+                        battery_temp_c: None,
+                        in_flight_slots: 0,
+                        max_slots: 1,
+                        peer_profile: None,
+                    }],
                     active_delegations: Vec::new(),
                 })
             })
@@ -3535,9 +3760,10 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
                         .find(|m| m.role == "user")
                         .and_then(|m| m.content.as_deref())
                         .unwrap_or("");
-                    if tail_user.contains("8192 ctx")
-                        && tail_user.contains("7.8 tok/s")
-                        && tail_user.contains("Edge/Mobile Peer Sizing")
+                    if !tail_user.contains("8192 ctx")
+                        && !tail_user.contains("7.8 tok/s")
+                        && !tail_user.contains("Edge/Mobile Peer Sizing")
+                        && !tail_user.contains("Live Mesh Fleet:")
                     {
                         self.saw_guidance_specs.store(true, Ordering::SeqCst);
                     }
@@ -3639,7 +3865,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
     assert_eq!(res.final_content, "Telemetry verified.");
     assert!(
         llm.saw_guidance_specs.load(Ordering::SeqCst),
-        "expected orchestration guidance to include remote peer ctx, tok/s, and edge sizing hint"
+        "expected prompts to stay mesh-agnostic without leaking remote peer telemetry"
     );
     assert!(
         llm.saw_battery_temp.load(Ordering::SeqCst),
@@ -4660,7 +4886,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
                     let rejected = messages.iter().any(|m| {
                         m.role == "tool"
                             && m.content.as_deref().is_some_and(|c| {
-                                c.contains("mesh-delegation") && c.contains("unavailable")
+                                c.contains("mesh-delegation") && c.contains("not found")
                             })
                     });
                     self.saw_mesh_rejection.store(rejected, Ordering::SeqCst);
@@ -4763,7 +4989,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
     assert_eq!(captured[0], captured[2]);
     assert!(
         llm.saw_mesh_rejection.load(Ordering::SeqCst),
-        "load_skill('mesh-delegation') must be rejected when no ready remote peer is online"
+        "load_skill('mesh-delegation') must report not found now that mesh-delegation is removed"
     );
 }
 
@@ -5348,10 +5574,12 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
     assert!(!sys_not_sharing.contains("### Active Skill: `mesh-delegation`"));
     assert!(!sys_not_sharing.contains("call `load_skill` with `mesh-delegation`"));
 
-    // 4. Remote peer online, sharing compute, and has a free slot -> auto-matched (omits redundant index line).
+    // 4. Even when a remote peer is online, sharing compute, and has a free slot,
+    // mesh-delegation is removed and never injected.
     let sys_ready = run_with_devices(vec![make_peer(true, 0, 1)]).await;
     assert!(!sys_ready.contains("Mesh Skill Available:"));
-    assert!(sys_ready.contains("### Active Skill: `mesh-delegation`"));
+    assert!(!sys_ready.contains("- `mesh-delegation`:"));
+    assert!(!sys_ready.contains("### Active Skill: `mesh-delegation`"));
 }
 
 #[tokio::test]
@@ -6734,20 +6962,11 @@ fn dedupe_turn_context_sections_skips_unchanged_and_reemits_changes() {
     let mem_v2 =
         "Workspace Memory Notes:\n- `arch`: Rust + React\n- `ui`: Quiet Studio".to_string();
     let skill_a = "### Active Skill: `rust-dev`\nParagraph 1.\n\nParagraph 2.".to_string();
-    let fleet_solo =
-        "Live Mesh Fleet: No remote peers are currently online (local node only).".to_string();
-    let fleet_ready =
-        "Live Mesh Fleet: 1 remote peer(s) idle and ready right now (GPU Rig).".to_string();
+    let skill_b = "### Active Skill: `tdd-and-testing`\nTest first.".to_string();
 
     // Turn 1: empty history keeps all sections.
-    let t1 = dedupe_turn_context_sections(
-        &[],
-        vec![mem_v1.clone(), skill_a.clone(), fleet_solo.clone()],
-    );
-    assert_eq!(
-        t1,
-        vec![mem_v1.clone(), skill_a.clone(), fleet_solo.clone()]
-    );
+    let t1 = dedupe_turn_context_sections(&[], vec![mem_v1.clone(), skill_a.clone()]);
+    assert_eq!(t1, vec![mem_v1.clone(), skill_a.clone()]);
 
     // Turn 2: identical sections already in prior <turn_context> are all dropped.
     let history_t1 = vec![
@@ -6757,23 +6976,20 @@ fn dedupe_turn_context_sections_skips_unchanged_and_reemits_changes() {
         )),
         AgentChatMessage::assistant("First reply"),
     ];
-    let t2 = dedupe_turn_context_sections(
-        &history_t1,
-        vec![mem_v1.clone(), skill_a.clone(), fleet_solo.clone()],
-    );
+    let t2 = dedupe_turn_context_sections(&history_t1, vec![mem_v1.clone(), skill_a.clone()]);
     assert!(
         t2.is_empty(),
         "unchanged turn_context sections should be omitted"
     );
 
-    // Turn 3: changed memory + changed fleet are emitted; unchanged skill is skipped.
+    // Turn 3: changed memory + new skill are emitted; unchanged skill is skipped.
     let t3 = dedupe_turn_context_sections(
         &history_t1,
-        vec![mem_v2.clone(), skill_a.clone(), fleet_ready.clone()],
+        vec![mem_v2.clone(), skill_a.clone(), skill_b.clone()],
     );
-    assert_eq!(t3, vec![mem_v2.clone(), fleet_ready.clone()]);
+    assert_eq!(t3, vec![mem_v2.clone(), skill_b.clone()]);
 
-    // Turn 4: fleet reverts back to solo -> must be re-emitted because latest state was fleet_ready.
+    // Turn 4: memory reverts back to v1 -> must be re-emitted because latest state was mem_v2.
     let mut history_t3 = history_t1;
     history_t3.push(AgentChatMessage::user(format!(
         "<turn_context>\n{}\n</turn_context>\n\nThird prompt",
@@ -6782,9 +6998,9 @@ fn dedupe_turn_context_sections_skips_unchanged_and_reemits_changes() {
     history_t3.push(AgentChatMessage::assistant("Third reply"));
     let t4 = dedupe_turn_context_sections(
         &history_t3,
-        vec![mem_v2.clone(), skill_a.clone(), fleet_solo.clone()],
+        vec![mem_v1.clone(), skill_a.clone(), skill_b.clone()],
     );
-    assert_eq!(t4, vec![fleet_solo]);
+    assert_eq!(t4, vec![mem_v1]);
 }
 
 #[tokio::test]

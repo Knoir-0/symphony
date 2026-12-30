@@ -118,6 +118,32 @@ pub fn rank_workers_for_subtask_with_load(
     max_slots_per_worker: usize,
     preferred_worker: Option<&NodeId>,
 ) -> Vec<NodeId> {
+    rank_workers_for_subtask_with_size(
+        allow_writes,
+        candidates,
+        excluded_nodes,
+        busy_slots,
+        max_slots_per_worker,
+        preferred_worker,
+        0,
+    )
+}
+
+/// Job-size-aware variant of [`rank_workers_for_subtask_with_load`]:
+/// - Small read-only jobs (`<= 4,096` estimated tokens) favor Small / edge peers so they absorb
+///   lightweight exploration without occupying desktop hosts.
+/// - Medium/large read-only jobs (`> 4,096` tokens) and write-enabled jobs favor Medium/Large
+///   desktop peers over Small/mobile peers to prevent throttling and excessive pagination.
+pub fn rank_workers_for_subtask_with_size(
+    allow_writes: bool,
+    candidates: &[ElectionCandidate],
+    excluded_nodes: &[NodeId],
+    busy_slots: &HashMap<NodeId, usize>,
+    max_slots_per_worker: usize,
+    preferred_worker: Option<&NodeId>,
+    estimated_job_tokens: usize,
+) -> Vec<NodeId> {
+    let is_heavy_read = !allow_writes && estimated_job_tokens > 4_096;
     let mut eligible: Vec<(&ElectionCandidate, f64)> = candidates
         .iter()
         .filter(|c| {
@@ -159,30 +185,30 @@ pub fn rank_workers_for_subtask_with_load(
             let load_penalty =
                 (busy_slots.get(&c.manifest.node_id).copied().unwrap_or(0) as f64) * 30.0;
             let tier = ModelTier::from_param_billions(c.manifest.compute.param_billions);
-            let tier_score = match (allow_writes, tier) {
-                (false, ModelTier::Small) => 28.0,
-                (false, ModelTier::Medium) => 18.0,
-                (false, ModelTier::Large) => 8.0,
-                (true, ModelTier::Medium) => 24.0,
-                (true, ModelTier::Large) => 20.0,
-                (true, ModelTier::Small) => 8.0,
+            let tier_score = match (allow_writes, is_heavy_read, tier) {
+                (false, false, ModelTier::Small) => 28.0,
+                (false, false, ModelTier::Medium) => 18.0,
+                (false, false, ModelTier::Large) => 8.0,
+                (false, true, ModelTier::Medium) => 24.0,
+                (false, true, ModelTier::Large) => 22.0,
+                (false, true, ModelTier::Small) => 6.0,
+                (true, _, ModelTier::Medium) => 24.0,
+                (true, _, ModelTier::Large) => 20.0,
+                (true, _, ModelTier::Small) => 8.0,
             };
-            let worker_affinity = match c.platform {
-                PlatformTarget::LinuxArm64 => {
-                    if !allow_writes {
-                        18.0
-                    } else {
-                        12.0
-                    }
+            let worker_affinity = if allow_writes || is_heavy_read {
+                match c.platform {
+                    PlatformTarget::LinuxX86_64 => 16.0,
+                    PlatformTarget::Macos => 14.0,
+                    PlatformTarget::LinuxArm64 => 10.0,
+                    PlatformTarget::Android => 4.0,
                 }
-                PlatformTarget::LinuxX86_64 => 14.0,
-                PlatformTarget::Macos => 10.0,
-                PlatformTarget::Android => {
-                    if !allow_writes {
-                        16.0
-                    } else {
-                        4.0
-                    }
+            } else {
+                match c.platform {
+                    PlatformTarget::LinuxArm64 => 18.0,
+                    PlatformTarget::Android => 16.0,
+                    PlatformTarget::LinuxX86_64 => 14.0,
+                    PlatformTarget::Macos => 10.0,
                 }
             };
             let tps_score = (c.manifest.compute.bench_tok_per_sec as f64).clamp(1.0, 80.0) * 0.5;
@@ -2957,5 +2983,272 @@ mod tests {
             Some("node_android_cool"),
             "cool reliable peer should outrank thermally warm, frequently yielding peer"
         );
+    }
+
+    #[test]
+    fn worker_ranking_with_size_prefers_edge_for_small_reads_and_desktop_for_heavy_reads() {
+        let mut phone = make_manifest(
+            "node_phone",
+            "Android Phone",
+            4,
+            NodeLifecycleState::ModelWarm,
+            false,
+        );
+        phone.os = OsFamily::Android;
+        phone.compute.context_length = 8_192;
+        phone.compute.bench_tok_per_sec = 10.0;
+
+        let mut desktop = make_manifest(
+            "node_desktop",
+            "Linux Desktop",
+            32,
+            NodeLifecycleState::ModelWarm,
+            true,
+        );
+        desktop.os = OsFamily::Linux;
+        desktop.compute.context_length = 32_768;
+        desktop.compute.bench_tok_per_sec = 45.0;
+
+        let candidates = vec![
+            ElectionCandidate::new(phone, PlatformTarget::Android),
+            ElectionCandidate::new(desktop, PlatformTarget::LinuxX86_64),
+        ];
+        let empty = HashMap::new();
+
+        // Small read-only job (2K tok) -> phone absorbs lightweight read.
+        let small =
+            rank_workers_for_subtask_with_size(false, &candidates, &[], &empty, 1, None, 2_000);
+        assert_eq!(small.first().map(NodeId::as_str), Some("node_phone"));
+
+        // Heavy read-only job (8K tok) -> desktop outranks phone.
+        let heavy =
+            rank_workers_for_subtask_with_size(false, &candidates, &[], &empty, 1, None, 8_000);
+        assert_eq!(heavy.first().map(NodeId::as_str), Some("node_desktop"));
+    }
+
+    #[tokio::test]
+    async fn capacity_guardrails_skip_oversized_low_ram_and_heavy_write_jobs_on_small_peers() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct GuardrailTestMesh {
+            local_id: NodeId,
+            remote_candidates: Vec<ElectionCandidate>,
+            remote_calls: Arc<AtomicUsize>,
+            local_calls: Arc<AtomicUsize>,
+        }
+
+        impl InferenceMeshPort for GuardrailTestMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let list = self.remote_candidates.clone();
+                Box::pin(async move { Ok(list) })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: "remote".into(),
+                        tokens_generated: 10,
+                        tok_per_sec: 10.0,
+                        model_id: "gemma-4b".into(),
+                        responder_node_id: NodeId::new("node_remote").unwrap(),
+                        responder_display_name: "Remote".into(),
+                        tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
+                    }))
+                })
+            }
+
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: "remote".into(),
+                        tokens_generated: 10,
+                        tok_per_sec: 10.0,
+                        model_id: "gemma-4b".into(),
+                        responder_node_id: NodeId::new("node_remote").unwrap(),
+                        responder_display_name: "Remote".into(),
+                        tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
+                    }))
+                })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let local_id = self.local_id.clone();
+                self.local_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "local".into(),
+                        tokens_generated: 10,
+                        tok_per_sec: 48.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: local_id,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
+                    })
+                })
+            }
+
+            fn execute_on_local_conductor_with_tools(
+                &self,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let local_id = self.local_id.clone();
+                self.local_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "local".into(),
+                        tokens_generated: 10,
+                        tok_per_sec: 48.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: local_id,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
+                    })
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("guardrails", repo.display().to_string(), "main")
+            .unwrap();
+        let local_id = NodeId::new("node_local_host").unwrap();
+        let host_manifest = make_manifest(
+            local_id.as_str(),
+            "macOS",
+            35,
+            NodeLifecycleState::ModelWarm,
+            true,
+        );
+        let exec_port: Arc<dyn WorkspaceExecPort> =
+            Arc::new(LocalTestExecAdapter { host_manifest });
+
+        // 1. 8K Android edge peer + 20K+ raw-token multi-file job -> must skip phone, run locally.
+        let mut phone_8k = make_manifest(
+            "node_phone_8k",
+            "Android 8K",
+            4,
+            NodeLifecycleState::ModelWarm,
+            false,
+        );
+        phone_8k.os = OsFamily::Android;
+        phone_8k.compute.context_length = 8_192;
+        phone_8k.compute.bench_tok_per_sec = 9.0;
+        phone_8k.compute.free_mem_mb = 3_000;
+
+        // Also include a cold low-RAM peer (14B model needing ~9.8 GB, only 2 GB free) -> skipped.
+        let mut cold_low_ram = make_manifest(
+            "node_cold_low_ram",
+            "Cold Low RAM",
+            14,
+            NodeLifecycleState::IdleEligible,
+            false,
+        );
+        cold_low_ram.os = OsFamily::Linux;
+        cold_low_ram.compute.loaded_model = None;
+        cold_low_ram.compute.free_mem_mb = 2_000;
+        cold_low_ram.compute.context_length = 32_768;
+
+        let remote_calls = Arc::new(AtomicUsize::new(0));
+        let local_calls = Arc::new(AtomicUsize::new(0));
+        let mesh = Arc::new(GuardrailTestMesh {
+            local_id: local_id.clone(),
+            remote_candidates: vec![
+                ElectionCandidate::new(phone_8k.clone(), PlatformTarget::Android),
+                ElectionCandidate::new(cold_low_ram, PlatformTarget::LinuxX86_64)
+                    .with_cached_models(true),
+            ],
+            remote_calls: Arc::clone(&remote_calls),
+            local_calls: Arc::clone(&local_calls),
+        });
+        let engine = OrchestratorEngine::new(store.clone(), mesh, Arc::clone(&exec_port));
+
+        let huge_file = "fn step() { let x = 1; }\n".repeat(3_500); // ~87.5K chars (~21.8K tok)
+        let res = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Huge audit".into(),
+                system_prompt: "You are an auditor.".into(),
+                user_prompt: "fallback".into(),
+                workspace: Some(ws.clone()),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: false,
+                owned_target_files: Vec::new(),
+                prefer_remote_workers: false,
+                base_user_prompt: Some("Audit this large module.".into()),
+                attached_files: vec![SubagentAttachedFile {
+                    path: "src/big.rs".into(),
+                    content: Some(huge_file),
+                    truncated_by_tool: false,
+                    status_note: None,
+                }],
+                local_context_length: Some(65_536),
+                single_shot: None,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res[0].responder_display_name, "macOS");
+        assert_eq!(remote_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Multi-file allow_writes subtask -> must skip 4B/8K Android phone, run locally.
+        let res_write = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Multi-file edit".into(),
+                system_prompt: "You are a coder.".into(),
+                user_prompt: "Edit both files.".into(),
+                workspace: Some(ws),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: true,
+                owned_target_files: vec!["src/a.rs".into(), "src/b.rs".into()],
+                prefer_remote_workers: false,
+                base_user_prompt: Some("Update src/a.rs and src/b.rs.".into()),
+                attached_files: Vec::new(),
+                local_context_length: Some(65_536),
+                single_shot: None,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res_write[0].responder_display_name, "macOS");
+        assert_eq!(remote_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(local_calls.load(Ordering::SeqCst), 2);
     }
 }

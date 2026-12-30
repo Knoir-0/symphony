@@ -34,7 +34,7 @@ mod tests {
     use symphony_core::domain::ModelTier;
 
     #[test]
-    fn discovers_all_23_builtin_skills_and_respects_workspace_override_and_manifests() {
+    fn discovers_all_22_builtin_skills_and_respects_workspace_override_and_manifests() {
         let tmp = tempfile::tempdir().unwrap();
         let global_dir = tmp.path().join("global_skills");
         let ws_root = tmp.path().join("workspace");
@@ -48,7 +48,8 @@ mod tests {
         .unwrap();
 
         let catalog = SkillCatalog::discover(Some(&global_dir), Some(&ws_root));
-        assert_eq!(catalog.list().len(), 23);
+        assert_eq!(catalog.list().len(), 22);
+        assert!(catalog.get("mesh-delegation").is_none());
         assert!(catalog.get("tdd-and-testing").is_some());
         assert!(catalog.get("tdd-feature-builder").is_none());
         assert!(catalog.get("test-coverage-expander").is_none());

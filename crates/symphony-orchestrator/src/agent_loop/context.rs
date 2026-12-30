@@ -897,14 +897,9 @@ fn strip_surrounding_bold(s: &str) -> &str {
 
 fn turn_context_section_key(section: &str) -> String {
     let trimmed = section.trim();
-    if trimmed.starts_with("Mesh Skill Available:") {
-        "mesh_skill".to_string()
-    } else if trimmed.starts_with("Workspace Memories (")
-        || trimmed.starts_with("Workspace Memory Notes:")
+    if trimmed.starts_with("Workspace Memories (") || trimmed.starts_with("Workspace Memory Notes:")
     {
         "workspace_memories".to_string()
-    } else if trimmed.starts_with("Live Mesh Fleet:") {
-        "live_mesh".to_string()
     } else if trimmed.starts_with("### Active Skill: ") {
         trimmed.lines().next().unwrap_or(trimmed).trim().to_string()
     } else {
@@ -913,10 +908,8 @@ fn turn_context_section_key(section: &str) -> String {
 }
 
 fn is_turn_context_section_header(line: &str) -> bool {
-    line.starts_with("Mesh Skill Available:")
-        || line.starts_with("Workspace Memories (")
+    line.starts_with("Workspace Memories (")
         || line.starts_with("Workspace Memory Notes:")
-        || line.starts_with("Live Mesh Fleet:")
         || line.starts_with("### Active Skill: ")
 }
 

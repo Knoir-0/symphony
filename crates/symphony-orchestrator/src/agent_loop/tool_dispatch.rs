@@ -31,9 +31,8 @@ use super::context::{
     tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
 };
 use super::{
-    AgentLoopConfig, AgentLoopEvent, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusReport,
-    SubagentAttachedFile, SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec,
-    MAX_DELEGATED_SUBTASKS,
+    AgentLoopConfig, AgentLoopEvent, ApprovalWaiterPort, MeshDeviceStatus, SubagentAttachedFile,
+    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -47,7 +46,6 @@ pub(super) async fn dispatch_single_tool<F>(
     exec_port: &Arc<dyn WorkspaceExecPort>,
     tool_registry: &ToolRegistry,
     skill_catalog: &SkillCatalog,
-    excluded_skills: &[&str],
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
     approval_waiter: Option<&Arc<dyn ApprovalWaiterPort>>,
@@ -192,13 +190,6 @@ where
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if excluded_skills.contains(&name) {
-                return ToolExecutionOutput::err(
-                    "load_skill",
-                    format!("skill '{name}' is unavailable in this session (required runtime capability is not currently active)"),
-                    started.elapsed().as_millis() as u64,
-                );
-            }
             if let Some(doc) = skill_catalog.get(name) {
                 if !doc.enabled {
                     return ToolExecutionOutput::err(
@@ -1855,154 +1846,24 @@ pub(super) fn execute_memory_tool(
     }
 }
 
-/// Builds the static, cache-stable Mesh Orchestration rules injected into `messages[0]` whenever
-/// delegation/orchestration tools are enabled. Contains zero live peer telemetry so the system
-/// prompt prefix stays byte-identical across turns.
+/// Builds the static, cache-stable Subagent Delegation rules injected into `messages[0]` whenever
+/// `delegate_subtasks` is available, keeping the prompt prefix byte-identical across turns.
 pub(super) fn build_static_orchestration_guidance(
     allowed_tool_names: &HashSet<String>,
     read_only: bool,
-) -> Option<String> {
-    let can_delegate = allowed_tool_names.contains("delegate_subtasks");
-    if !can_delegate {
-        return None;
-    }
-
-    let mut lines: Vec<String> = Vec::new();
-    if allowed_tool_names.contains("symphony_status") {
-        lines.push(
-            "- Live Fleet Checks: Call `symphony_status` (`scope: \"mesh\"`) when checking live LAN peer availability before fanning out parallel work."
-                .to_string(),
-        );
-    }
-    let write_hint = if read_only {
-        ""
-    } else {
-        " Subagents are read-only by default; to promote a subtask to create or edit files directly on disk, pass `\"allow_writes\": true` with disjoint `target_files` (including new file paths to create) so it receives scoped `file` (`write`/`edit`) access."
-    };
-    lines.push(format!(
-        "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local read-only subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
-    ));
-
-    Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
-}
-
-/// Builds the volatile per-turn live mesh fleet snapshot injected into the current tail user turn
-/// (`<turn_context>`) rather than `messages[0]`, preserving KV cache prefix reuse across turns.
-pub(super) fn build_live_mesh_snapshot(
-    mesh_report: Option<&MeshStatusReport>,
-    allowed_tool_names: &HashSet<String>,
-    _read_only: bool,
 ) -> Option<String> {
     if !allowed_tool_names.contains("delegate_subtasks") {
         return None;
     }
 
-    let mut lines: Vec<String> = Vec::new();
-
-    if let Some(report) = mesh_report {
-        let remote_online: Vec<&MeshDeviceStatus> = report
-            .devices
-            .iter()
-            .filter(|d| d.node_id != report.local_node_id && d.online)
-            .collect();
-        let remote_ready: Vec<&MeshDeviceStatus> = remote_online
-            .iter()
-            .copied()
-            .filter(|d| d.available_for_work && d.in_flight_slots < d.max_slots.max(1))
-            .collect();
-
-        if !remote_ready.is_empty() {
-            let summary: Vec<String> = remote_ready
-                .iter()
-                .take(4)
-                .map(|d| {
-                    let mut specs: Vec<String> = Vec::new();
-                    if let Some(m) = d.loaded_model.as_deref().filter(|s| !s.is_empty()) {
-                        specs.push(m.to_string());
-                    }
-                    if d.context_length > 0 {
-                        specs.push(format!("{} ctx", d.context_length));
-                    }
-                    if d.bench_tok_per_sec > 0.0 {
-                        specs.push(format!("{:.1} tok/s", d.bench_tok_per_sec));
-                    }
-                    match d.peer_profile.as_ref() {
-                        Some(prof) if prof.completed_turns > 0 => {
-                            if let Some(ms) = prof.ema_prefill_ms.filter(|&m| m >= 1_000.0) {
-                                specs.push(format!("~{:.0}s prefill", ms / 1000.0));
-                            }
-                            let disrupt = prof.disruption_rate();
-                            if prof.total_attempts() >= 2 && disrupt >= 0.25 {
-                                specs.push(format!("{:.0}% yields/errs", disrupt * 100.0));
-                            }
-                            let trunc = prof.truncation_rate();
-                            if prof.completed_turns >= 2 && trunc >= 0.25 {
-                                specs.push(format!("{:.0}% trunc", trunc * 100.0));
-                            }
-                        }
-                        _ => {
-                            specs.push("uncalibrated".to_string());
-                        }
-                    }
-                    if specs.is_empty() {
-                        d.display_name.clone()
-                    } else {
-                        format!("{} ({})", d.display_name, specs.join(", "))
-                    }
-                })
-                .collect();
-            let more = if remote_ready.len() > 4 {
-                format!(" +{} more", remote_ready.len() - 4)
-            } else {
-                String::new()
-            };
-            lines.push(format!(
-                "Live Mesh Fleet: {} remote peer(s) idle and ready right now ({}{}).",
-                remote_ready.len(),
-                summary.join(", "),
-                more
-            ));
-            let has_uncalibrated_peer = remote_ready.iter().any(|d| {
-                d.peer_profile
-                    .as_ref()
-                    .map(|p| p.completed_turns == 0)
-                    .unwrap_or(true)
-            });
-            if has_uncalibrated_peer {
-                lines.push(
-                    "- Uncalibrated Peer Probing: For any `uncalibrated` remote peer, send 1 small canary subtask first (a single <=200-line slice with a short structured response) to measure its real prefill/decode speed and accuracy before fanning out a large batch.".to_string(),
-                );
-            }
-            let has_edge_peer = remote_ready.iter().any(|d| {
-                (d.context_length > 0 && d.context_length <= 12_288)
-                    || (d.bench_tok_per_sec > 0.0 && d.bench_tok_per_sec < 15.0)
-                    || d.peer_profile
-                        .as_ref()
-                        .and_then(|p| p.ema_prefill_ms)
-                        .is_some_and(|ms| ms >= 15_000.0)
-            });
-            if has_edge_peer {
-                lines.push(
-                    "- Edge/Mobile Peer Sizing: Small-context (`<= 12K` ctx) or slower (`< 15 tok/s`) peers run best on focused, chunked subtasks (1–2 small files, short structured output capped to <=10 lines, no essays) so they finish cleanly before thermal limits. For files >200 lines, split into line-ranged `target_files` with ~15-line overlap across chunk boundaries (e.g. `script.js:1-200`, `script.js:186-399`) and avoid bundling large unrelated CSS/asset files. Prefer concrete checklist/invariant checks (e.g. \"verify units/bounds in each loop and give a 1-line check per function\") over open-ended \"find bugs or say NO BUGS\" prompts, which bias small models to rubber-stamp clean verdicts.".to_string(),
-                );
-            }
-        } else if !remote_online.is_empty() {
-            lines.push(format!(
-                "Live Mesh Fleet: {} remote peer(s) online, currently busy or not sharing compute (call `symphony_status` with `scope: \"mesh\"` to re-check).",
-                remote_online.len()
-            ));
-        } else {
-            lines.push(
-                "Live Mesh Fleet: No remote peers are currently online (local node only)."
-                    .to_string(),
-            );
-        }
-    }
-
-    if lines.is_empty() {
-        return None;
-    }
-    Some(lines.join("\n"))
+    let write_hint = if read_only {
+        ""
+    } else {
+        " Subagents are read-only by default; to let a subtask create or edit files on disk, pass `\"allow_writes\": true` with disjoint `target_files` (including new file paths to create) so it receives scoped `file` (`write`/`edit`) access."
+    };
+    Some(format!(
+        "Subagent Delegation (`delegate_subtasks`): Spawn self-contained, fresh-context subagents for noisy multi-file exploration, codebase audits/reviews, or independent scoped work that would otherwise clutter the main conversation context (up to 24 per call; attach `target_files`). Keep quick 1–2 file reads inline, and prefer a few well-scoped subtasks over many tiny ones.{write_hint}"
+    ))
 }
 
 /// Executes the `get_mesh_status` tool, formatting connected/paired LAN devices, telemetry,
@@ -2569,61 +2430,24 @@ pub(super) async fn execute_delegate_subtasks(
                 } else {
                     trimmed.to_string()
                 };
-                let routing_line = if r.routing_notes.is_empty() {
-                    String::new()
-                } else {
-                    format!("[Routing: {}]\n", r.routing_notes.join("; "))
-                };
                 let attached_line = if r.attachment_summary.is_empty() {
                     String::new()
                 } else {
                     format!("[Attached: {}]\n", r.attachment_summary.join(", "))
-                };
-                let trace_line = if !r.turn_history.is_empty()
-                    && (!r.routing_notes.is_empty()
-                        || r.turn_history.len() > 1
-                        || !r.attachment_summary.is_empty()
-                        || r.yielded_partial_output.is_some()
-                        || r.prompt_tokens.is_some()
-                        || r.prefill_ms.is_some()
-                        || r.truncated)
-                {
-                    format!("[Execution Trace: {}]\n", r.turn_history.join(" | "))
-                } else {
-                    String::new()
                 };
                 let truncated_line = if r.truncated {
                     "[Warning: Subagent hit its output or context token cap — consider splitting into smaller chunks or narrowing the prompt.]\n"
                 } else {
                     ""
                 };
-                let partial_line = if let Some(ref partial) = r.yielded_partial_output {
-                    let cap = 800usize;
-                    let trimmed_partial = partial.trim();
-                    let shown = if trimmed_partial.chars().count() > cap {
-                        let clipped: String = trimmed_partial.chars().take(cap).collect();
-                        format!("{}…", clipped.trim_end())
-                    } else {
-                        trimmed_partial.to_string()
-                    };
-                    format!("[Yielded Worker Partial Output]\n{shown}\n[/Yielded Worker Partial Output]\n")
-                } else {
-                    String::new()
-                };
                 let access_label = if r.allow_writes { "write" } else { "read-only" };
                 rendered.push_str(&format!(
-                    "### Subagent {}: {} ({} on {} · {}, {:.1} tok/s)\n{}{}{}{}{}{}",
+                    "### Subagent {}: {} ({})\n{}{}{}",
                     i + 1,
                     r.title,
                     access_label,
-                    r.responder_display_name,
-                    r.model_id,
-                    r.tok_per_sec,
-                    routing_line,
                     attached_line,
-                    trace_line,
                     truncated_line,
-                    partial_line,
                     body
                 ));
             }

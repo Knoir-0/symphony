@@ -791,7 +791,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Subagents are read-only by default; in writable Agent sessions, set `allow_writes: true` with disjoint `target_files` to grant scoped `file` (`write`/`edit`) access to those files. Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Run 1 to 24 self-contained, fresh-context subagents for independent subtasks and return their combined outputs. Use this for noisy multi-file exploration, codebase audits/reviews, comparisons, or independent scoped work that would otherwise clutter the main conversation context. Keep quick 1-2 file reads inline, and prefer a few well-scoped subtasks over many tiny ones. Subagents are read-only by default; in writable Agent sessions, set `allow_writes: true` with disjoint `target_files` to grant scoped `file` (`write`/`edit`) access to those files. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -799,7 +799,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "background": {
                         "type": "boolean",
-                        "description": "If true, immediately start subagents in the background and return a job_id so you can continue working."
+                        "description": "If true, request running subagents in the background so you can continue working while they run."
                     },
                     "allow_writes": {
                         "type": "boolean",
@@ -807,11 +807,11 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "single_shot": {
                         "type": "boolean",
-                        "description": "Optional batch default. When true on read-only subtasks with self-contained target_files, omits workspace tool schemas for faster single-turn prefill on small/edge peers."
+                        "description": "Optional batch default. When true on read-only subtasks with self-contained target_files, omits workspace tool schemas for a faster single-turn response."
                     },
                     "subtasks": {
                         "type": "array",
-                        "description": "1 to 24 independent subtasks to run concurrently across connected mesh devices (automatically paced to fleet capacity).",
+                        "description": "1 to 24 self-contained subtasks to run in fresh isolated contexts.",
                         "items": {
                             "type": "object",
                             "required": ["title", "prompt"],
@@ -829,7 +829,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                                 "target_files": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "Optional workspace-relative file paths to read and attach as context (supports optional line ranges like 'src/app.js:1-200' for chunking large files onto small-context peers; required and must be disjoint across write-enabled subtasks)."
+                                    "description": "Optional workspace-relative file paths to read and attach as context (supports optional line ranges like 'src/app.js:1-200'; required and must be disjoint across write-enabled subtasks)."
                                 }
                             }
                         }

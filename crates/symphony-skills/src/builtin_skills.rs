@@ -44,30 +44,6 @@ min_model_tier: small
 "#,
         ),
         (
-            "mesh-delegation",
-            r#"---
-name: mesh-delegation
-description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`).
-domain: core_engineering
-tools: [symphony_status, delegate_subtasks, files, file]
-auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet]
-min_model_tier: small
----
-# Mesh Orchestration Playbook
-
-1. **Execution Mode**:
-   - **Local**: Single-file questions, quick edits, or no remote peers online.
-   - **Fan Out (`delegate_subtasks`)**: Audits, reviews, or research across 2+ files/crates when idle peers exist (up to 24/call, auto-paced).
-2. **Subtask Sizing & Execution**:
-   - Call `symphony_status` (`scope: "mesh"`) for capacity, models, context, and thermals; attach exact `target_files` and output format.
-   - **Uncalibrated peers** (0 turns): send 1 canary (`<=200` lines) first.
-   - **Edge peers** (`<=12K` ctx / `<15 tok/s`): chunk >200-line files with ~15-line overlap (`file.js:1-200`, `file.js:186-399`), cap output, and ask for 1-line invariant checks (avoid "find bugs or say NO BUGS").
-   - **Writes & Async**: In Agent mode (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` to work locally in parallel (results arrive automatically when finished).
-3. **Synthesis**:
-   - Scout paths/symbols first and merge subagent outputs into one deduplicated answer with `file:line` refs.
-"#,
-        ),
-        (
             "bug-hunter-debugger",
             r#"---
 name: bug-hunter-debugger

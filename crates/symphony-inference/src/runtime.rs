@@ -34,7 +34,7 @@ use crate::supervisor::{
 use crate::tool_parser::AgentChatMessage;
 use crate::{resolve_llama_server_binary, ResolvedLlamaBinary};
 
-pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Symphony, a fast, privacy-preserving local software engineering assistant running 100% locally on the user's hardware. Provide clear, accurate, concise answers and clean code.";
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Symphony, a software engineering assistant. Give clear, accurate, concise answers and clean code.";
 
 pub const DEFAULT_CHAT_TITLE: &str = "New Chat";
 

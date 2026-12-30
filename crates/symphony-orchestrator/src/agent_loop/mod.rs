@@ -53,10 +53,24 @@ pub(crate) use context::{
     suggested_read_chunk_lines_for_ctx,
 };
 use tool_dispatch::{
-    await_with_subagent_progress, build_live_mesh_snapshot, build_static_orchestration_guidance,
-    dispatch_single_tool, execute_delegate_subtasks, execute_get_mesh_status,
-    execute_symphony_status,
+    await_with_subagent_progress, build_static_orchestration_guidance, dispatch_single_tool,
+    execute_delegate_subtasks, execute_get_mesh_status, execute_symphony_status,
 };
+
+async fn has_ready_remote_peer(delegation_port: Option<&Arc<dyn SubagentDelegationPort>>) -> bool {
+    let Some(port) = delegation_port else {
+        return false;
+    };
+    let Ok(report) = port.mesh_status().await else {
+        return false;
+    };
+    report.devices.iter().any(|d| {
+        d.node_id != report.local_node_id
+            && d.online
+            && d.available_for_work
+            && d.in_flight_slots < d.max_slots.max(1)
+    })
+}
 
 /// Live lifecycle & read-only tool activity update for an individual subagent inside a
 /// `delegate_subtasks` fan-out batch.
@@ -498,36 +512,14 @@ where
         cancel_token,
     } = ctx;
     let cancel_token = cancel_token.unwrap_or_default();
-    // Query live mesh status once upfront so we can gate `mesh-delegation` on having at least
-    // one online remote peer with available compute and a free slot, and reuse the same report
-    // for `build_orchestration_guidance`.
-    let mesh_report = match delegation_port.as_deref() {
-        Some(port) => port.mesh_status().await.ok(),
-        None => None,
-    };
-    let has_ready_remote_peer = mesh_report.as_ref().is_some_and(|report| {
-        report.devices.iter().any(|d| {
-            d.node_id != report.local_node_id
-                && d.online
-                && d.available_for_work
-                && d.in_flight_slots < d.max_slots.max(1)
-        })
-    });
-    let excluded_skills: &[&str] = if has_ready_remote_peer {
-        &[]
-    } else {
-        &["mesh-delegation"]
-    };
 
-    // Keep `messages[0]` strictly cache-stable across user turns: static skill index (excluding
-    // peer-dependent `mesh-delegation`), static tool/background/orchestration rules.
-    // Volatile per-turn context (auto-matched skills, workspace/conversation memories, live mesh
-    // telemetry, and conditional `mesh-delegation` availability) is attached transiently to the
-    // current tail user turn (`<turn_context>`) so the prompt prefix stays byte-identical.
+    // Keep `messages[0]` strictly cache-stable across user turns: static skill index and
+    // static tool/background/orchestration rules. Volatile per-turn context (auto-matched
+    // skills and workspace memory paths) is attached transiently to the current tail user
+    // turn (`<turn_context>`) so the prompt prefix stays byte-identical.
     let mut enriched_system = base_system_prompt.to_string();
 
-    let skill_index = skill_catalog
-        .format_skill_index_for_tier_excluding(config.model_tier, &["mesh-delegation"]);
+    let skill_index = skill_catalog.format_skill_index_for_tier_excluding(config.model_tier, &[]);
     if !skill_index.is_empty() {
         enriched_system.push_str("\n\n");
         enriched_system.push_str(&skill_index);
@@ -685,7 +677,7 @@ where
         max_stack,
         max_total,
         config.model_tier,
-        excluded_skills,
+        &[],
     );
     let mut candidate_skill_sections: Vec<(String, String, String)> = Vec::new();
     let mut injected_skill_tokens = 0usize;
@@ -705,20 +697,8 @@ where
         ));
     }
 
-    let matched_mesh_skill = candidate_skill_sections
-        .iter()
-        .any(|(name, _, _)| name == "mesh-delegation");
     for (_, _, section) in &candidate_skill_sections {
         turn_context_sections.push(section.clone());
-    }
-
-    if has_ready_remote_peer && !matched_mesh_skill {
-        if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
-            turn_context_sections.push(format!(
-                "Mesh Skill Available:\n- `{}`: {}",
-                mesh_skill.name, mesh_skill.description
-            ));
-        }
     }
 
     if has_memory || has_memories {
@@ -763,14 +743,6 @@ where
         }
     }
 
-    if delegation_port.is_some() {
-        if let Some(live_mesh) =
-            build_live_mesh_snapshot(mesh_report.as_ref(), &allowed_tool_names, config.read_only)
-        {
-            turn_context_sections.push(live_mesh);
-        }
-    }
-
     let turn_context_sections = dedupe_turn_context_sections(&messages, turn_context_sections);
     let mut turn_auto_loaded_skills: Vec<(String, String)> = Vec::new();
     for (skill_name, scope, section) in candidate_skill_sections {
@@ -805,9 +777,7 @@ where
 
         let mut skill_map: std::collections::BTreeMap<String, SessionContextSkill> =
             std::collections::BTreeMap::new();
-        for s in
-            skill_catalog.indexed_skills_for_tier_excluding(config.model_tier, &["mesh-delegation"])
-        {
+        for s in skill_catalog.indexed_skills_for_tier_excluding(config.model_tier, &[]) {
             let scope = format!("{:?}", s.scope).to_lowercase();
             let auto_loaded = auto_loaded_set.contains(s.name.as_str());
             skill_map.insert(
@@ -818,20 +788,6 @@ where
                     auto_loaded,
                 },
             );
-        }
-        if has_ready_remote_peer {
-            if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
-                let scope = format!("{:?}", mesh_skill.scope).to_lowercase();
-                let auto_loaded = auto_loaded_set.contains(mesh_skill.name.as_str());
-                skill_map.insert(
-                    mesh_skill.name.clone(),
-                    SessionContextSkill {
-                        name: mesh_skill.name.clone(),
-                        scope,
-                        auto_loaded,
-                    },
-                );
-            }
         }
         for (skill_name, scope) in &turn_auto_loaded_skills {
             skill_map
@@ -1524,7 +1480,11 @@ where
                         }
                     }
 
-                    if is_background_eligible(&call.name, &call.arguments, explicit_bg, grace_ms) {
+                    let can_background_call =
+                        is_background_eligible(&call.name, &call.arguments, explicit_bg, grace_ms)
+                            && (call.name != "delegate_subtasks"
+                                || has_ready_remote_peer(delegation_port.as_ref()).await);
+                    if can_background_call {
                         if let Some(bg_fut) = build_backgroundable_tool_future(
                             config,
                             call,
@@ -1775,14 +1735,16 @@ where
                             )
                             .decision
                                 == PermissionDecision::Allow;
+                        let can_background_serial = is_background_eligible(
+                            &call.name,
+                            &call.arguments,
+                            explicit_bg,
+                            grace_ms,
+                        ) && (call.name != "delegate_subtasks"
+                            || has_ready_remote_peer(delegation_port.as_ref()).await);
                         if allowed_tool_names.contains(&canon_name)
                             && serial_bg_allowed
-                            && is_background_eligible(
-                                &call.name,
-                                &call.arguments,
-                                explicit_bg,
-                                grace_ms,
-                            )
+                            && can_background_serial
                         {
                             if let Some(bg_fut) = build_backgroundable_tool_future(
                                 config,
@@ -1852,7 +1814,6 @@ where
                                         exec_port,
                                         tool_registry,
                                         skill_catalog,
-                                        excluded_skills,
                                         mcp_manager,
                                         delegation_port.as_ref(),
                                         approval_waiter.as_ref(),
@@ -1900,7 +1861,6 @@ where
                                     exec_port,
                                     tool_registry,
                                     skill_catalog,
-                                    excluded_skills,
                                     mcp_manager,
                                     delegation_port.as_ref(),
                                     approval_waiter.as_ref(),

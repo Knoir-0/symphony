@@ -75,17 +75,121 @@ fn worker_prompt_token_ceiling(context_length: u32) -> usize {
         .max(ctx / 2)
 }
 
-/// Returns `true` when `candidate`'s advertised context window can safely fit `estimated_prompt_tokens`
-/// without overflowing and forcing destructive truncation or multi-minute mobile CPU prefill.
-fn remote_candidate_fits_prompt(
-    candidate: &ElectionCandidate,
-    estimated_prompt_tokens: usize,
-) -> bool {
+/// Conservative effective context window for a candidate. When `context_length == 0`
+/// (unreported/cold peer), edge/low-RAM/small-model peers default to an 8K ceiling rather than
+/// unlimited so oversized jobs don't silently land on them.
+fn effective_worker_context_length(candidate: &ElectionCandidate) -> u32 {
     let ctx = candidate.manifest.compute.context_length;
-    if ctx == 0 {
-        return true;
+    if ctx > 0 {
+        return ctx;
     }
-    estimated_prompt_tokens <= worker_prompt_token_ceiling(ctx)
+    let low_ram = candidate.manifest.compute.free_mem_mb > 0
+        && candidate.manifest.compute.free_mem_mb <= 6_144;
+    let small_model = candidate.manifest.compute.param_billions > 0
+        && candidate.manifest.compute.param_billions <= 7;
+    if candidate.platform == symphony_core::domain::PlatformTarget::Android
+        || low_ram
+        || small_model
+    {
+        8_192
+    } else {
+        0
+    }
+}
+
+/// Estimates the unclipped token size of a subtask (system prompt + base prompt + full raw
+/// attached files + tool schemas) before any per-worker attachment clipping.
+fn raw_subtask_prompt_tokens(
+    messages: &[AgentChatMessage],
+    openai_tools: &[serde_json::Value],
+    turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
+    default_estimated_tokens: usize,
+) -> usize {
+    if let Some((base_prompt, files)) = turn0_attachments {
+        if !files.is_empty() && messages.len() == 2 {
+            let sys_chars = messages[0].content.as_deref().map_or(0, str::len);
+            let files_chars: usize = files
+                .iter()
+                .map(|f| {
+                    f.path.len()
+                        + f.content.as_deref().map_or(0, str::len)
+                        + f.status_note.as_deref().map_or(0, str::len)
+                        + 32
+                })
+                .sum();
+            let tool_tokens = if openai_tools.is_empty() {
+                0
+            } else {
+                estimate_messages_tokens(&[], openai_tools)
+            };
+            let raw_text_tokens = (sys_chars + base_prompt.len() + files_chars) / 4;
+            return raw_text_tokens
+                .saturating_add(tool_tokens)
+                .max(default_estimated_tokens);
+        }
+    }
+    default_estimated_tokens
+}
+
+/// Safety gate verifying a remote peer has sufficient context window, RAM headroom, and model
+/// tier to run a subtask without destructive clipping or severe throttling.
+fn remote_candidate_can_handle_subtask(
+    candidate: &ElectionCandidate,
+    clipped_prompt_tokens: usize,
+    raw_job_tokens: usize,
+    allow_writes: bool,
+    owned_target_file_count: usize,
+) -> std::result::Result<(), String> {
+    let effective_ctx = effective_worker_context_length(candidate);
+    if effective_ctx > 0 && clipped_prompt_tokens > worker_prompt_token_ceiling(effective_ctx) {
+        return Err(format!(
+            "{} skipped (prompt ~{} tok exceeds {} ctx)",
+            candidate.manifest.display_name, clipped_prompt_tokens, effective_ctx
+        ));
+    }
+
+    let is_edge = is_small_edge_candidate(candidate);
+    if is_edge && effective_ctx > 0 && raw_job_tokens > (effective_ctx as usize).saturating_mul(2) {
+        return Err(format!(
+            "{} skipped (raw job ~{} tok too large for {} ctx edge worker)",
+            candidate.manifest.display_name, raw_job_tokens, effective_ctx
+        ));
+    }
+
+    let free_mem = candidate.manifest.compute.free_mem_mb;
+    if free_mem > 0 {
+        let is_cold = candidate.manifest.compute.loaded_model.is_none();
+        if is_cold {
+            let estimated_model_mb = (candidate.manifest.compute.param_billions as u64)
+                .saturating_mul(700)
+                .max(2_048);
+            if free_mem < estimated_model_mb {
+                return Err(format!(
+                    "{} skipped (cold peer free RAM {} MB < estimated {} MB required)",
+                    candidate.manifest.display_name, free_mem, estimated_model_mb
+                ));
+            }
+        } else if (allow_writes || raw_job_tokens > 12_288) && free_mem < 512 {
+            return Err(format!(
+                "{} skipped (warm peer free RAM {} MB < 512 MB safety floor)",
+                candidate.manifest.display_name, free_mem
+            ));
+        }
+    }
+
+    let tiny_model = candidate.manifest.compute.param_billions > 0
+        && candidate.manifest.compute.param_billions < 8;
+    if allow_writes
+        && (is_edge || tiny_model)
+        && (raw_job_tokens > 4_096 || owned_target_file_count > 1)
+    {
+        return Err(format!(
+            "{} skipped (write subtask too heavy for edge/small worker: ~{} tok, {} files)",
+            candidate.manifest.display_name, raw_job_tokens, owned_target_file_count
+        ));
+    }
+
+    Ok(())
 }
 
 const SINGLE_SHOT_READ_ONLY_SYSTEM_PROMPT: &str = "You are a Symphony read-only subagent. All required source excerpts are attached directly in the user message; answer in a single concise response without requesting external tools. For every bug, defect, or code claim you report, quote the exact verbatim source line(s) you observed. Never speculate beyond the attached lines. If no genuine defects are found, briefly state the specific checks you verified rather than guessing.";
@@ -205,15 +309,17 @@ impl OrchestratorEngine {
         remote_candidates: &[ElectionCandidate],
         excluded: &[NodeId],
         preferred_worker: Option<&NodeId>,
+        estimated_job_tokens: usize,
     ) -> Option<(NodeId, WorkerSlotGuard)> {
         let mut slots = self.in_flight_slots.lock().ok()?;
-        let ranked = rank_workers_for_subtask_with_load(
+        let ranked = crate::rank_workers_for_subtask_with_size(
             allow_writes,
             remote_candidates,
             excluded,
             &slots,
             self.max_slots_per_worker,
             preferred_worker,
+            estimated_job_tokens,
         );
         let worker_id = ranked.into_iter().next()?;
         *slots.entry(worker_id.clone()).or_insert(0) += 1;
@@ -359,14 +465,29 @@ impl OrchestratorEngine {
                     .list_worker_candidates()
                     .await
                     .unwrap_or_default();
+                let raw_job_tokens = (system_prompt.len() + user_prompt.len()) / 4;
                 let remote_candidates: Vec<ElectionCandidate> = candidates
                     .into_iter()
-                    .filter(|c| c.manifest.node_id != local_conductor_id)
+                    .filter(|c| {
+                        c.manifest.node_id != local_conductor_id
+                            && remote_candidate_can_handle_subtask(
+                                c,
+                                raw_job_tokens,
+                                raw_job_tokens,
+                                allow_writes,
+                                0,
+                            )
+                            .is_ok()
+                    })
                     .collect();
 
-                let Some((worker_id, _slot_guard)) =
-                    self.try_reserve_best_worker(allow_writes, &remote_candidates, &excluded, None)
-                else {
+                let Some((worker_id, _slot_guard)) = self.try_reserve_best_worker(
+                    allow_writes,
+                    &remote_candidates,
+                    &excluded,
+                    None,
+                    raw_job_tokens,
+                ) else {
                     if prefer_remote_workers
                         && self.has_busy_eligible_remote_worker(
                             allow_writes,
@@ -484,6 +605,7 @@ impl OrchestratorEngine {
         &self,
         task_id: Uuid,
         allow_writes: bool,
+        owned_target_file_count: usize,
         title: &str,
         turn_index: usize,
         max_turns: usize,
@@ -507,6 +629,12 @@ impl OrchestratorEngine {
         let mut yield_handoff_checkpoint: Option<String> = None;
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let estimated_prompt_tokens = estimate_messages_tokens(messages, &openai_tools);
+        let raw_job_tokens = raw_subtask_prompt_tokens(
+            messages,
+            &openai_tools,
+            turn0_attachments,
+            estimated_prompt_tokens,
+        );
         let max_wait_rounds = if !allow_failover {
             0
         } else if prefer_remote_workers {
@@ -555,17 +683,20 @@ impl OrchestratorEngine {
                             allow_writes,
                             single_shot,
                         );
-                        if remote_candidate_fits_prompt(&c, cand_est_tokens) {
-                            remote_candidates.push(c);
-                        } else if !excluded.contains(&c.manifest.node_id) {
-                            let note = format!(
-                                "{} skipped (prompt ~{} tok exceeds {} ctx)",
-                                c.manifest.display_name,
-                                cand_est_tokens,
-                                c.manifest.compute.context_length
-                            );
-                            if !routing_notes.contains(&note) {
-                                routing_notes.push(note);
+                        match remote_candidate_can_handle_subtask(
+                            &c,
+                            cand_est_tokens,
+                            raw_job_tokens,
+                            allow_writes,
+                            owned_target_file_count,
+                        ) {
+                            Ok(()) => remote_candidates.push(c),
+                            Err(note) => {
+                                if !excluded.contains(&c.manifest.node_id)
+                                    && !routing_notes.contains(&note)
+                                {
+                                    routing_notes.push(note);
+                                }
                             }
                         }
                     }
@@ -581,6 +712,7 @@ impl OrchestratorEngine {
                         &remote_candidates,
                         &excluded,
                         preferred_worker.as_ref(),
+                        raw_job_tokens,
                     ) else {
                         if prefer_remote_workers
                             && allow_failover
@@ -922,7 +1054,14 @@ impl OrchestratorEngine {
                                 allow_writes,
                                 single_shot,
                             );
-                            remote_candidate_fits_prompt(c, cand_est_tokens)
+                            remote_candidate_can_handle_subtask(
+                                c,
+                                cand_est_tokens,
+                                raw_job_tokens,
+                                allow_writes,
+                                owned_target_file_count,
+                            )
+                            .is_ok()
                         })
                         .collect();
                     if self.has_busy_eligible_remote_worker(
@@ -1075,6 +1214,7 @@ impl OrchestratorEngine {
                 .execute_ad_hoc_turn(
                     task_id,
                     writes_enabled,
+                    owned_target_files.len(),
                     title,
                     turn,
                     max_turns,
