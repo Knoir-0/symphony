@@ -43,9 +43,10 @@ use compaction::{
 };
 pub use context::strip_think_blocks;
 use context::{
-    auto_match_skill_budget, auto_match_skill_token_cap, dedupe_turn_context_sections,
-    effective_prompt_text_for_skill_match, estimate_text_tokens, extract_markdown_questions,
-    push_user_notice, split_think_for_history, strip_think_blocks_for_history,
+    already_loaded_skill_names, auto_match_skill_budget, auto_match_skill_token_cap,
+    dedupe_turn_context_sections, effective_prompt_text_for_skill_match, estimate_text_tokens,
+    extract_markdown_questions, format_active_skill_section, push_user_notice,
+    split_think_for_history, strip_think_blocks_for_history,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, estimate_messages_tokens, normalize_rel_path,
@@ -519,12 +520,6 @@ where
     // turn (`<turn_context>`) so the prompt prefix stays byte-identical.
     let mut enriched_system = base_system_prompt.to_string();
 
-    let skill_index = skill_catalog.format_skill_index_for_tier_excluding(config.model_tier, &[]);
-    if !skill_index.is_empty() {
-        enriched_system.push_str("\n\n");
-        enriched_system.push_str(&skill_index);
-    }
-
     let (mut permission_policy, mut approved_once_calls) =
         tool_dispatch::build_session_permission_policy(config, store);
 
@@ -543,6 +538,16 @@ where
     role_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
     let allowed_tool_names: HashSet<String> = role_tools.iter().map(|t| t.name.clone()).collect();
+    let has_load_skill = allowed_tool_names.contains("load_skill");
+
+    if has_load_skill {
+        let skill_index =
+            skill_catalog.format_skill_index_for_tier_excluding(config.model_tier, &[]);
+        if !skill_index.is_empty() {
+            enriched_system.push_str("\n\n");
+            enriched_system.push_str(&skill_index);
+        }
+    }
 
     if is_android_hosted && !config.read_only {
         enriched_system.push_str(
@@ -671,18 +676,21 @@ where
     let (max_workflow, max_stack, max_total) = auto_match_skill_budget(available_tokens);
     let skill_token_cap = auto_match_skill_token_cap(available_tokens);
 
+    let already_loaded_skills = already_loaded_skill_names(&messages, skill_catalog);
+    let excluded_skill_names: Vec<&str> =
+        already_loaded_skills.iter().map(String::as_str).collect();
     let candidate_auto_skills = skill_catalog.auto_match_with_budget_excluding(
         &match_prompt_text,
         max_workflow,
         max_stack,
         max_total,
         config.model_tier,
-        &[],
+        &excluded_skill_names,
     );
     let mut candidate_skill_sections: Vec<(String, String, String)> = Vec::new();
     let mut injected_skill_tokens = 0usize;
     for sk in &candidate_auto_skills {
-        let section = format!("### Active Skill: `{}`\n{}", sk.name, sk.instructions);
+        let section = format_active_skill_section(&sk.name, &sk.instructions);
         let section_tokens = estimate_text_tokens(&section);
         if let Some(cap) = skill_token_cap {
             if cap == 0 || injected_skill_tokens.saturating_add(section_tokens) > cap {
@@ -777,17 +785,19 @@ where
 
         let mut skill_map: std::collections::BTreeMap<String, SessionContextSkill> =
             std::collections::BTreeMap::new();
-        for s in skill_catalog.indexed_skills_for_tier_excluding(config.model_tier, &[]) {
-            let scope = format!("{:?}", s.scope).to_lowercase();
-            let auto_loaded = auto_loaded_set.contains(s.name.as_str());
-            skill_map.insert(
-                s.name.clone(),
-                SessionContextSkill {
-                    name: s.name.clone(),
-                    scope,
-                    auto_loaded,
-                },
-            );
+        if has_load_skill {
+            for s in skill_catalog.indexed_skills_for_tier_excluding(config.model_tier, &[]) {
+                let scope = format!("{:?}", s.scope).to_lowercase();
+                let auto_loaded = auto_loaded_set.contains(s.name.as_str());
+                skill_map.insert(
+                    s.name.clone(),
+                    SessionContextSkill {
+                        name: s.name.clone(),
+                        scope,
+                        auto_loaded,
+                    },
+                );
+            }
         }
         for (skill_name, scope) in &turn_auto_loaded_skills {
             skill_map

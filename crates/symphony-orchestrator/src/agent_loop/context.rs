@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use symphony_core::domain::{GoalQuestionInput, QuestionOption};
 use symphony_inference::AgentChatMessage;
+use symphony_skills::SkillCatalog;
 
 #[derive(Debug, Clone)]
 pub(super) struct ToolCallMeta {
@@ -999,6 +1000,10 @@ pub(super) fn effective_prompt_text_for_skill_match(
     String::new()
 }
 
+pub(super) fn format_active_skill_section(name: &str, instructions: &str) -> String {
+    format!("### Active Skill: `{name}`\n{instructions}")
+}
+
 fn active_skill_name_from_section(section: &str) -> Option<&str> {
     let first_line = section.trim().lines().next()?.trim();
     let rest = first_line.strip_prefix("### Active Skill:")?.trim();
@@ -1012,18 +1017,9 @@ fn loaded_skill_name_from_tool_output(content: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Drops `<turn_context>` sections whose exact text already matches the most recent injection
-/// for that section kind in `history_messages`, or whose `### Active Skill: \`<name>\`` was
-/// already delivered via a `load_skill` tool result in `history_messages`, avoiding redundant
-/// re-injection across turns while preserving the prior KV-cache prefix byte-for-byte.
-pub(super) fn dedupe_turn_context_sections(
+fn collect_turn_context_history(
     history_messages: &[AgentChatMessage],
-    sections: Vec<String>,
-) -> Vec<String> {
-    if sections.is_empty() || history_messages.is_empty() {
-        return sections;
-    }
-
+) -> (HashMap<String, String>, HashSet<String>) {
     let mut latest_by_key: HashMap<String, String> = HashMap::new();
     let mut tool_loaded_skills: HashSet<String> = HashSet::new();
     for msg in history_messages {
@@ -1053,6 +1049,46 @@ pub(super) fn dedupe_turn_context_sections(
             cursor = &after_open[end + "</turn_context>".len()..];
         }
     }
+    (latest_by_key, tool_loaded_skills)
+}
+
+/// Returns skill names already present in `history_messages` (either via a `load_skill` tool
+/// output or an unchanged `<turn_context>` `### Active Skill: \`<name>\`` section) so
+/// `auto_match_with_budget_excluding` does not spend per-turn slot or token budget on them.
+pub(super) fn already_loaded_skill_names(
+    history_messages: &[AgentChatMessage],
+    skill_catalog: &SkillCatalog,
+) -> Vec<String> {
+    if history_messages.is_empty() {
+        return Vec::new();
+    }
+    let (latest_by_key, mut loaded) = collect_turn_context_history(history_messages);
+    for (key, body) in &latest_by_key {
+        if let Some(skill_name) = active_skill_name_from_section(key) {
+            if let Some(doc) = skill_catalog.get(skill_name) {
+                let expected = format_active_skill_section(&doc.name, &doc.instructions);
+                if body.trim() == expected.trim() {
+                    loaded.insert(doc.name.clone());
+                }
+            }
+        }
+    }
+    loaded.into_iter().collect()
+}
+
+/// Drops `<turn_context>` sections whose exact text already matches the most recent injection
+/// for that section kind in `history_messages`, or whose `### Active Skill: \`<name>\`` was
+/// already delivered via a `load_skill` tool result in `history_messages`, avoiding redundant
+/// re-injection across turns while preserving the prior KV-cache prefix byte-for-byte.
+pub(super) fn dedupe_turn_context_sections(
+    history_messages: &[AgentChatMessage],
+    sections: Vec<String>,
+) -> Vec<String> {
+    if sections.is_empty() || history_messages.is_empty() {
+        return sections;
+    }
+
+    let (mut latest_by_key, tool_loaded_skills) = collect_turn_context_history(history_messages);
 
     if latest_by_key.is_empty() && tool_loaded_skills.is_empty() {
         return sections;

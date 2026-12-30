@@ -5183,6 +5183,291 @@ async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool
 }
 
 #[tokio::test]
+async fn already_loaded_skill_does_not_consume_auto_match_budget_on_followup_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("budget-dedupe", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Budget dedupe", "debug and refactor", None)
+        .unwrap();
+
+    struct EchoOnceLlm;
+    impl AgentLlmPort for EchoOnceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: "ok".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 2,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(dir.path()));
+    // Small context window puts auto_match_skill_budget in the <= 4K tier (max_workflow=1, max_total=1).
+    let cfg = AgentLoopConfig {
+        max_turns: Some(2),
+        context_length: Some(4_096),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    // Turn 1 already delivered `bug-hunter-debugger` via `<turn_context>`.
+    let debugger_doc = catalog.get("bug-hunter-debugger").unwrap();
+    let turn1_history = vec![
+        AgentChatMessage::user(format!(
+            "<turn_context>\n### Active Skill: `bug-hunter-debugger`\n{}\n</turn_context>\n\nfix this bug",
+            debugger_doc.instructions
+        )),
+        AgentChatMessage::assistant("Fixed the bug."),
+    ];
+
+    // Turn 2 matches `bug-hunter-debugger` with a higher score than `safe-refactor`,
+    // but since `bug-hunter-debugger` is already in history, `safe-refactor` must get the single slot.
+    let mut loaded_from_turn_ctx = Vec::new();
+    let _ = run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "now refactor this bug crash panic regression cleanly",
+        turn1_history,
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &EchoOnceLlm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
+                loaded_from_turn_ctx.push(skill_name);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        loaded_from_turn_ctx,
+        vec!["safe-refactor".to_string()],
+        "already-injected bug-hunter-debugger must not crowd out safe-refactor"
+    );
+
+    // Same guarantee when `bug-hunter-debugger` was loaded via `load_skill` tool output.
+    let tool_history = vec![
+        AgentChatMessage::user("first turn"),
+        AgentChatMessage::tool_result(
+            "call-1",
+            "# Skill: bug-hunter-debugger\nDebugger\n\nSteps...",
+        ),
+        AgentChatMessage::assistant("Done."),
+    ];
+    let mut loaded_from_tool = Vec::new();
+    let _ = run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "now refactor this bug crash panic regression cleanly",
+        tool_history,
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &EchoOnceLlm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
+                loaded_from_tool.push(skill_name);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        loaded_from_tool,
+        vec!["safe-refactor".to_string()],
+        "tool-loaded bug-hunter-debugger must not crowd out safe-refactor"
+    );
+}
+
+#[tokio::test]
+async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("no-load-skill", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal1 = store
+        .create_goal(Some(ws.id), "No load_skill plain", "hello", None)
+        .unwrap();
+    let goal2 = store
+        .create_goal(Some(ws.id), "No load_skill auto", "refactor", None)
+        .unwrap();
+
+    struct CaptureSystemLlm {
+        system_prompt: std::sync::Mutex<String>,
+    }
+    impl AgentLlmPort for CaptureSystemLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            if let Some(sys) = messages.first().and_then(|m| m.content.clone()) {
+                *self.system_prompt.lock().unwrap() = sys;
+            }
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: "ok".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 2,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let disabled = std::collections::BTreeSet::from(["load_skill".to_string()]);
+    let reg = ToolRegistry::with_builtins_and_disabled(&disabled);
+    let catalog = SkillCatalog::discover(None, Some(dir.path()));
+
+    // 1. Plain prompt (no auto-match): no skill index in system prompt, empty skills in snapshot.
+    let llm1 = CaptureSystemLlm {
+        system_prompt: std::sync::Mutex::new(String::new()),
+    };
+    let cfg1 = AgentLoopConfig {
+        max_turns: Some(2),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal1.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+    let mut snapshot1 = None;
+    let _ = run_agent_loop(
+        &cfg1,
+        "Base prompt.",
+        "say hi",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm1,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SessionContextLoaded { snapshot } = ev {
+                snapshot1 = Some(snapshot);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let sys1 = llm1.system_prompt.lock().unwrap().clone();
+    assert!(
+        !sys1.contains("Available Skills (call `load_skill`"),
+        "skill index must be omitted when load_skill is disabled: {sys1}"
+    );
+    let snap1 = snapshot1.expect("expected SessionContextLoaded snapshot");
+    assert!(
+        !snap1.tools.iter().any(|t| t.name == "load_skill"),
+        "load_skill must not appear in snapshot tools"
+    );
+    assert!(
+        snap1.skills.is_empty(),
+        "snapshot skills should be empty when load_skill is disabled and nothing auto-loaded: {:?}",
+        snap1.skills
+    );
+
+    // 2. Prompt that auto-matches a skill: still no index in system prompt, but auto-loaded skill appears in snapshot.
+    let llm2 = CaptureSystemLlm {
+        system_prompt: std::sync::Mutex::new(String::new()),
+    };
+    let cfg2 = AgentLoopConfig {
+        goal_id: goal2.id,
+        ..cfg1
+    };
+    let mut snapshot2 = None;
+    let _ = run_agent_loop(
+        &cfg2,
+        "Base prompt.",
+        "refactor this module cleanly",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm2,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SessionContextLoaded { snapshot } = ev {
+                snapshot2 = Some(snapshot);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let sys2 = llm2.system_prompt.lock().unwrap().clone();
+    assert!(
+        !sys2.contains("Available Skills (call `load_skill`"),
+        "skill index must stay omitted when load_skill is disabled"
+    );
+    let snap2 = snapshot2.expect("expected SessionContextLoaded snapshot");
+    assert_eq!(snap2.skills.len(), 1);
+    assert_eq!(snap2.skills[0].name, "safe-refactor");
+    assert!(snap2.skills[0].auto_loaded);
+}
+
+#[tokio::test]
 async fn non_git_workspace_omits_git_tools_from_agent_loop() {
     let dir = tempfile::tempdir().unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
