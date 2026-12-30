@@ -10,8 +10,11 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   Eye,
   Loader2,
   Pencil,
@@ -29,6 +32,7 @@ import {
   upsertWorkspaceMemory,
 } from "../../api";
 import type { WorkspaceMemory } from "../../types";
+import { HtmlPreviewFrame } from "../HtmlPreviewFrame";
 import { MarkdownContent } from "../MarkdownContent";
 import { InlineConfirm } from "../ui/InlineConfirm";
 import {
@@ -38,6 +42,54 @@ import {
 } from "../../hooks/useAndroidBackHandler";
 
 const NEW_NOTE_ID = "__new__";
+
+interface CanonicalFolderMeta {
+  id: string;
+  label: string;
+  dotClass: string;
+  description: string;
+  allowQuickClear: boolean;
+}
+
+const CANONICAL_FOLDERS: CanonicalFolderMeta[] = [
+  {
+    id: "plans",
+    label: "plans/",
+    dotClass: "bg-violet-400",
+    description: "Active implementation plans — prune after build",
+    allowQuickClear: true,
+  },
+  {
+    id: "designs",
+    label: "designs/",
+    dotClass: "bg-amber-400",
+    description: "Approved UI/UX specs & mockups — prune after build",
+    allowQuickClear: true,
+  },
+  {
+    id: "reports",
+    label: "reports/",
+    dotClass: "bg-zinc-400",
+    description: "RCAs, audits & benchmarks — prune when stale",
+    allowQuickClear: true,
+  },
+  {
+    id: "context",
+    label: "context/",
+    dotClass: "bg-emerald-400",
+    description: "Durable repo conventions, decisions & gotchas",
+    allowQuickClear: false,
+  },
+];
+
+const CANONICAL_FOLDER_ORDER = new Map(
+  CANONICAL_FOLDERS.map((folder, index) => [folder.id, index]),
+);
+
+export interface MemoryHandoffRequest {
+  mode: "plan" | "agent";
+  prompt: string;
+}
 
 export interface MemoryWorkspaceHandle {
   /** Attempts to close (e.g. modal backdrop/X click). Guards unsaved edits. */
@@ -54,6 +106,7 @@ export interface MemoryWorkspaceProps {
   onStatusNotice?: (message: string) => void;
   onCountChange?: (count: number) => void;
   onRequestClose?: () => void;
+  onHandoff?: (handoff: MemoryHandoffRequest) => void;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -73,6 +126,69 @@ function normalizeTag(raw: string): string {
   return raw.trim().replace(/^#+/, "").trim();
 }
 
+function normalizeMemoryPath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((seg) => seg.trim())
+    .filter(Boolean)
+    .join("/");
+}
+
+function validateMemoryPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Path is required.";
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    return "Path must not contain control characters.";
+  }
+  const segments = trimmed
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return "Path is required.";
+  if (segments.some((seg) => seg === "." || seg === "..")) {
+    return "Path must not contain '.' or '..' segments.";
+  }
+  return null;
+}
+
+function topFolderOf(path: string): string {
+  const idx = path.indexOf("/");
+  return idx === -1 ? "" : path.slice(0, idx);
+}
+
+function relativePathInFolder(path: string): string {
+  const idx = path.indexOf("/");
+  return idx === -1 ? path : path.slice(idx + 1);
+}
+
+function fileExtensionOf(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot === -1 ? "" : base.slice(dot + 1).toLowerCase();
+}
+
+function fileStemOf(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return (dot === -1 ? base : base.slice(0, dot)).toLowerCase();
+}
+
+function compareMemoryPaths(a: WorkspaceMemory, b: WorkspaceMemory): number {
+  const dirA = topFolderOf(a.key);
+  const dirB = topFolderOf(b.key);
+  const rankA = !dirA
+    ? 99
+    : (CANONICAL_FOLDER_ORDER.get(dirA) ?? 50);
+  const rankB = !dirB
+    ? 99
+    : (CANONICAL_FOLDER_ORDER.get(dirB) ?? 50);
+  if (rankA !== rankB) return rankA - rankB;
+  return a.key.localeCompare(b.key);
+}
+
 export const MemoryWorkspace = forwardRef<
   MemoryWorkspaceHandle,
   MemoryWorkspaceProps
@@ -85,6 +201,7 @@ export const MemoryWorkspace = forwardRef<
     onStatusNotice,
     onCountChange,
     onRequestClose,
+    onHandoff,
   },
   ref,
 ) {
@@ -92,11 +209,14 @@ export const MemoryWorkspace = forwardRef<
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Filter & selection state
+  // Filter, tree & selection state
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTag, setActiveTag] = useState<string>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [collapsedFolders, setCollapsedFolders] = useState<
+    Record<string, boolean>
+  >({});
 
   // Direct editor state
   const [draftKey, setDraftKey] = useState("");
@@ -110,6 +230,9 @@ export const MemoryWorkspace = forwardRef<
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearFolder, setConfirmClearFolder] = useState<string | null>(
+    null,
+  );
   const [clearing, setClearing] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
 
@@ -126,16 +249,27 @@ export const MemoryWorkspace = forwardRef<
   );
 
   const applySelectionToDraft = useCallback(
-    (nextId: string | null, list: WorkspaceMemory[]) => {
+    (
+      nextId: string | null,
+      list: WorkspaceMemory[],
+      newPrefix?: string,
+    ) => {
       setSelectedId(nextId);
       setConfirmDelete(false);
       setPendingAction(null);
       setTagInput("");
       setError(null);
       if (nextId === NEW_NOTE_ID) {
-        setDraftKey("");
+        const prefix = newPrefix ?? "plans/";
+        setDraftKey(prefix);
         setDraftContent("");
-        setDraftTags([]);
+        setDraftTags(
+          prefix === "plans/"
+            ? ["plan"]
+            : prefix === "designs/"
+              ? ["design"]
+              : [],
+        );
         setEditorMode("edit");
       } else if (nextId) {
         const found = list.find((m) => m.id === nextId);
@@ -164,7 +298,9 @@ export const MemoryWorkspace = forwardRef<
       setLoading(true);
       setError(null);
       try {
-        const ws = await listWorkspaceMemories(daemonPort, workspaceId);
+        const ws = (await listWorkspaceMemories(daemonPort, workspaceId)).sort(
+          compareMemoryPaths,
+        );
         setMemories(ws);
         onCountChangeRef.current?.(ws.length);
 
@@ -192,6 +328,7 @@ export const MemoryWorkspace = forwardRef<
     setSearchQuery("");
     setActiveTag("all");
     setConfirmClear(false);
+    setConfirmClearFolder(null);
     setConfirmDelete(false);
     setPendingAction(null);
     setMobileDetailOpen(false);
@@ -205,8 +342,9 @@ export const MemoryWorkspace = forwardRef<
     setLoading(true);
     setError(null);
     void listWorkspaceMemories(daemonPort, workspaceId)
-      .then((ws) => {
+      .then((raw) => {
         if (cancelled) return;
+        const ws = [...raw].sort(compareMemoryPaths);
         setMemories(ws);
         onCountChangeRef.current?.(ws.length);
         applySelectionToDraft(ws[0]?.id ?? null, ws);
@@ -231,21 +369,32 @@ export const MemoryWorkspace = forwardRef<
     return draftTags;
   }, [draftTags, tagInput]);
 
+  const normalizedDraftPath = useMemo(
+    () => normalizeMemoryPath(draftKey),
+    [draftKey],
+  );
+
   const isDirty = useMemo(() => {
     if (selectedId === NEW_NOTE_ID) {
       return (
-        draftKey.trim() !== "" ||
+        normalizedDraftPath !== "" ||
         draftContent.trim() !== "" ||
         effectiveTags.length > 0
       );
     }
     if (!selectedMemory) return false;
     return (
-      draftKey !== selectedMemory.key ||
+      normalizedDraftPath !== selectedMemory.key ||
       draftContent !== selectedMemory.content ||
       effectiveTags.join("\0") !== selectedMemory.tags.join("\0")
     );
-  }, [selectedId, selectedMemory, draftKey, draftContent, effectiveTags]);
+  }, [
+    selectedId,
+    selectedMemory,
+    normalizedDraftPath,
+    draftContent,
+    effectiveTags,
+  ]);
 
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
@@ -260,8 +409,9 @@ export const MemoryWorkspace = forwardRef<
     void subscribeWorkspaceMemoryEvents(({ workspace_id }) => {
       if (!active || workspace_id !== workspaceId) return;
       void listWorkspaceMemories(daemonPort, workspaceId)
-        .then((ws) => {
+        .then((raw) => {
           if (!active) return;
+          const ws = [...raw].sort(compareMemoryPaths);
           setMemories(ws);
           onCountChangeRef.current?.(ws.length);
           if (!isDirtyRef.current) {
@@ -292,10 +442,11 @@ export const MemoryWorkspace = forwardRef<
   }, [daemonPort, workspaceId, applySelectionToDraft]);
 
   const duplicateKeyCollision = useMemo(() => {
-    const trimmed = draftKey.trim();
-    if (!trimmed) return false;
-    return memories.some((m) => m.key === trimmed && m.id !== selectedId);
-  }, [memories, draftKey, selectedId]);
+    if (!normalizedDraftPath) return false;
+    return memories.some(
+      (m) => m.key === normalizedDraftPath && m.id !== selectedId,
+    );
+  }, [memories, normalizedDraftPath, selectedId]);
 
   const availableTags = useMemo(() => {
     const set = new Set<string>();
@@ -327,6 +478,51 @@ export const MemoryWorkspace = forwardRef<
     });
   }, [memories, searchQuery, activeTag]);
 
+  const isFiltering = Boolean(searchQuery.trim() || activeTag !== "all");
+
+  const folderGroups = useMemo(() => {
+    const byFolder = new Map<
+      string,
+      { meta: CanonicalFolderMeta; items: WorkspaceMemory[] }
+    >();
+    for (const cf of CANONICAL_FOLDERS) {
+      byFolder.set(cf.id, { meta: cf, items: [] });
+    }
+    const customNames: string[] = [];
+    const rootItems: WorkspaceMemory[] = [];
+
+    for (const item of filteredItems) {
+      const dir = topFolderOf(item.key);
+      if (!dir) {
+        rootItems.push(item);
+      } else if (byFolder.has(dir)) {
+        byFolder.get(dir)!.items.push(item);
+      } else {
+        if (!customNames.includes(dir)) {
+          customNames.push(dir);
+          byFolder.set(dir, {
+            meta: {
+              id: dir,
+              label: `${dir}/`,
+              dotClass: "bg-zinc-500",
+              description: "Custom workspace memory folder",
+              allowQuickClear: true,
+            },
+            items: [],
+          });
+        }
+        byFolder.get(dir)!.items.push(item);
+      }
+    }
+
+    const ordered = [
+      ...CANONICAL_FOLDERS.map((cf) => byFolder.get(cf.id)!),
+      ...customNames.sort((a, b) => a.localeCompare(b)).map((n) => byFolder.get(n)!),
+    ].filter((g) => !isFiltering || g.items.length > 0);
+
+    return { ordered, rootItems };
+  }, [filteredItems, isFiltering]);
+
   const attemptAction = useCallback(
     (action: () => void) => {
       if (isDirty) {
@@ -340,10 +536,15 @@ export const MemoryWorkspace = forwardRef<
   );
 
   const handleSave = useCallback(async () => {
-    const key = draftKey.trim();
+    const pathErr = validateMemoryPath(draftKey);
+    const key = normalizeMemoryPath(draftKey);
     const content = draftContent.trim();
-    if (!key || !content) {
-      setError("Both key and content are required.");
+    if (pathErr) {
+      setError(pathErr);
+      return;
+    }
+    if (!content) {
+      setError("Content is required.");
       return;
     }
     if (!workspaceId) {
@@ -362,14 +563,16 @@ export const MemoryWorkspace = forwardRef<
         content,
         finalTags,
       );
-      if (selectedMemory && selectedMemory.key !== key) {
+      if (selectedMemory && selectedMemory.key !== saved.key) {
         await deleteWorkspaceMemory(daemonPort, workspaceId, selectedMemory.id);
       }
       setTagInput("");
       setPendingAction(null);
       onStatusNotice?.(`Saved workspace memory "${saved.key}".`);
 
-      const updated = await listWorkspaceMemories(daemonPort, workspaceId);
+      const updated = (
+        await listWorkspaceMemories(daemonPort, workspaceId)
+      ).sort(compareMemoryPaths);
       setMemories(updated);
       onCountChange?.(updated.length);
       const nextTarget =
@@ -423,6 +626,49 @@ export const MemoryWorkspace = forwardRef<
     onStatusNotice,
   ]);
 
+  const handleClearFolder = useCallback(
+    async (folderId: string) => {
+      if (!workspaceId) return;
+      const targets = memories.filter((m) => topFolderOf(m.key) === folderId);
+      if (targets.length === 0) {
+        setConfirmClearFolder(null);
+        return;
+      }
+      setClearing(true);
+      setError(null);
+      try {
+        for (const item of targets) {
+          await deleteWorkspaceMemory(daemonPort, workspaceId, item.id);
+        }
+        const removedIds = new Set(targets.map((t) => t.id));
+        const remaining = memories.filter((m) => !removedIds.has(m.id));
+        setMemories(remaining);
+        onCountChange?.(remaining.length);
+        setConfirmClearFolder(null);
+        if (selectedId && removedIds.has(selectedId)) {
+          setMobileDetailOpen(false);
+          applySelectionToDraft(remaining[0]?.id ?? null, remaining);
+        }
+        onStatusNotice?.(
+          `Cleared ${targets.length} file${targets.length === 1 ? "" : "s"} in ${folderId}/.`,
+        );
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setClearing(false);
+      }
+    },
+    [
+      workspaceId,
+      memories,
+      daemonPort,
+      onCountChange,
+      selectedId,
+      applySelectionToDraft,
+      onStatusNotice,
+    ],
+  );
+
   const handleClearAll = useCallback(async () => {
     if (!workspaceId) return;
     setClearing(true);
@@ -432,10 +678,11 @@ export const MemoryWorkspace = forwardRef<
       setMemories([]);
       onCountChange?.(0);
       setConfirmClear(false);
+      setConfirmClearFolder(null);
       setMobileDetailOpen(false);
       applySelectionToDraft(null, []);
       onStatusNotice?.(
-        `Cleared ${res.cleared} workspace memory note${res.cleared === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}.`,
+        `Cleared ${res.cleared} workspace memory file${res.cleared === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}.`,
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -460,13 +707,59 @@ export const MemoryWorkspace = forwardRef<
     }
   }, [selectedId, memories, applySelectionToDraft]);
 
-  const handleStartNew = useCallback(() => {
-    attemptAction(() => {
-      applySelectionToDraft(NEW_NOTE_ID, memories);
-      setMobileDetailOpen(true);
-      window.setTimeout(() => keyInputRef.current?.focus(), 0);
-    });
-  }, [attemptAction, applySelectionToDraft, memories]);
+  const handleStartNew = useCallback(
+    (prefix = "plans/") => {
+      attemptAction(() => {
+        setCollapsedFolders((prev) => ({
+          ...prev,
+          [prefix.replace(/\/$/, "")]: false,
+        }));
+        applySelectionToDraft(NEW_NOTE_ID, memories, prefix);
+        setMobileDetailOpen(true);
+        window.setTimeout(() => {
+          const inp = keyInputRef.current;
+          if (inp) {
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          }
+        }, 0);
+      });
+    },
+    [attemptAction, applySelectionToDraft, memories],
+  );
+
+  const handleTriggerHandoff = useCallback(
+    (kind: "build" | "design" | "plan", file: WorkspaceMemory) => {
+      if (!onHandoff) return;
+      attemptAction(() => {
+        const stem = fileStemOf(file.key);
+        const dir = topFolderOf(file.key);
+        let mode: "plan" | "agent" = kind === "build" ? "agent" : "plan";
+        let prompt = "";
+
+        if (kind === "build") {
+          const companionDir = dir === "plans" ? "designs" : "plans";
+          const companion = memories.find(
+            (m) =>
+              topFolderOf(m.key) === companionDir &&
+              fileStemOf(m.key) === stem,
+          );
+          prompt = companion
+            ? `Read \`${file.key}\` and \`${companion.key}\`, implement and verify the changes, then delete those completed handoff files from workspace memory.`
+            : `Read \`${file.key}\`, implement and verify the changes, then delete this completed handoff file from workspace memory.`;
+        } else if (kind === "design") {
+          mode = "plan";
+          prompt = `Read \`${file.key}\`, iterate on interactive HTML mock-ups/design specs, and save the approved design under \`designs/\`.`;
+        } else {
+          mode = "plan";
+          prompt = `Read \`${file.key}\`, inspect the codebase, and save a concrete file-level implementation plan under \`plans/\`.`;
+        }
+
+        onHandoff({ mode, prompt });
+      });
+    },
+    [onHandoff, attemptAction, memories],
+  );
 
   const handleRequestClose = useCallback(() => {
     if (confirmDelete) {
@@ -475,6 +768,10 @@ export const MemoryWorkspace = forwardRef<
     }
     if (confirmClear) {
       setConfirmClear(false);
+      return;
+    }
+    if (confirmClearFolder) {
+      setConfirmClearFolder(null);
       return;
     }
     if (pendingAction) {
@@ -493,6 +790,7 @@ export const MemoryWorkspace = forwardRef<
   }, [
     confirmDelete,
     confirmClear,
+    confirmClearFolder,
     pendingAction,
     isDirty,
     variant,
@@ -516,7 +814,7 @@ export const MemoryWorkspace = forwardRef<
         if (
           selectedId &&
           !saving &&
-          draftKey.trim() &&
+          normalizedDraftPath &&
           draftContent.trim() &&
           isDirty
         ) {
@@ -527,6 +825,7 @@ export const MemoryWorkspace = forwardRef<
         if (
           confirmDelete ||
           confirmClear ||
+          confirmClearFolder ||
           pendingAction ||
           isDirty ||
           ((variant === "modal" || variant === "inline") && onRequestClose)
@@ -541,12 +840,13 @@ export const MemoryWorkspace = forwardRef<
   }, [
     selectedId,
     saving,
-    draftKey,
+    normalizedDraftPath,
     draftContent,
     isDirty,
     handleSave,
     confirmDelete,
     confirmClear,
+    confirmClearFolder,
     pendingAction,
     variant,
     onRequestClose,
@@ -575,17 +875,46 @@ export const MemoryWorkspace = forwardRef<
   const workspaceUnavailable = !workspaceId;
   const totalCount = memories.length;
   const approxTokens =
-    draftContent.length === 0 ? 0 : Math.max(1, Math.ceil(draftContent.length / 4));
+    draftContent.length === 0
+      ? 0
+      : Math.max(1, Math.ceil(draftContent.length / 4));
   const isModal = variant === "modal" || variant === "inline";
 
-  // Breakpoint for master-detail split: md in modal (wider container), lg in standalone view
+  const selectedFolder = selectedMemory ? topFolderOf(selectedMemory.key) : "";
+  const showHandoffStrip =
+    Boolean(onHandoff) &&
+    Boolean(selectedMemory) &&
+    selectedId !== NEW_NOTE_ID &&
+    (selectedFolder === "plans" || selectedFolder === "designs");
+
+  const previewExt = fileExtensionOf(normalizedDraftPath);
+  const isHtmlPreview =
+    previewExt === "html" || previewExt === "htm" || previewExt === "svg";
+  const isMermaidPreview = previewExt === "mmd" || previewExt === "mermaid";
+
+  const confirmFolderFileCount = useMemo(
+    () =>
+      confirmClearFolder
+        ? memories.filter((m) => topFolderOf(m.key) === confirmClearFolder)
+            .length
+        : 0,
+    [confirmClearFolder, memories],
+  );
+
+  // Breakpoint for master-detail split: md in modal/inline (wider container), lg in standalone view
   const showDetailOnMobile = mobileDetailOpen && Boolean(selectedId);
   const isCompactMemoryViewport = useMediaQuery(
     isModal ? "(max-width: 767px)" : "(max-width: 1023px)",
   );
 
   useAndroidBackHandler(
-    Boolean(confirmDelete || confirmClear || pendingAction || isDirty),
+    Boolean(
+      confirmDelete ||
+        confirmClear ||
+        confirmClearFolder ||
+        pendingAction ||
+        isDirty,
+    ),
     () => {
       handleRequestClose();
     },
@@ -599,6 +928,67 @@ export const MemoryWorkspace = forwardRef<
     },
     BACK_PRIORITY.NESTED_DETAIL,
   );
+
+  const renderFileRow = (item: WorkspaceMemory, indented: boolean) => {
+    const isSelected = selectedId === item.id;
+    const showDirtyDot = isSelected && isDirty;
+    const ext = fileExtensionOf(item.key);
+    const typeTag =
+      ext === "html" || ext === "htm"
+        ? "HTML"
+        : ext === "svg"
+          ? "SVG"
+          : ext === "mmd" || ext === "mermaid"
+            ? "MMD"
+            : null;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          if (selectedId === item.id) {
+            setMobileDetailOpen(true);
+            return;
+          }
+          attemptAction(() => {
+            applySelectionToDraft(item.id, memories);
+            setMobileDetailOpen(true);
+          });
+        }}
+        className={`w-full text-left ${indented ? "pl-8 pr-3.5" : "px-3.5"} py-2 transition flex items-center justify-between gap-2 border-l-2 ${
+          isSelected
+            ? "bg-violet-500/15 border-l-violet-500"
+            : "border-l-transparent hover:bg-zinc-900/60"
+        }`}
+      >
+        <div className="min-w-0 flex items-center gap-1.5">
+          {showDirtyDot && (
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
+              title="Unsaved changes"
+            />
+          )}
+          <span
+            className={`font-mono text-xs truncate ${
+              isSelected
+                ? "font-semibold text-violet-100"
+                : "font-medium text-zinc-200"
+            }`}
+          >
+            {indented ? relativePathInFolder(item.key) : item.key}
+          </span>
+          {typeTag && (
+            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[0.625rem] font-mono shrink-0">
+              {typeTag}
+            </span>
+          )}
+        </div>
+        <span className="text-[0.6875rem] text-zinc-500 shrink-0">
+          {formatRelativeTime(item.updated_at)}
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div
@@ -636,17 +1026,19 @@ export const MemoryWorkspace = forwardRef<
             No active project workspace selected
           </p>
           <p className="text-[0.6875rem] text-zinc-500 max-w-sm mx-auto">
-            Select a registered project workspace in Orchestrate to view and edit
-            shared workspace memory notes.
+            Select a registered project workspace in Orchestrate to view and
+            edit shared workspace memory files.
           </p>
         </div>
       ) : (
         <div
           className={`grid grid-cols-1 ${
-            isModal ? "md:grid-cols-12 flex-1 min-h-0" : "lg:grid-cols-12 min-h-[540px]"
+            isModal
+              ? "md:grid-cols-12 flex-1 min-h-0"
+              : "lg:grid-cols-12 min-h-[540px]"
           }`}
         >
-          {/* LEFT RAIL: Master List */}
+          {/* LEFT RAIL: Virtual Filesystem Folder Tree */}
           <div
             className={`${
               isModal
@@ -659,7 +1051,7 @@ export const MemoryWorkspace = forwardRef<
               <div className="flex items-center gap-2">
                 <div className="relative flex-1 min-w-0">
                   <label htmlFor="memory-search-input" className="sr-only">
-                    Search memory notes
+                    Search memory files
                   </label>
                   <Search
                     className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -670,7 +1062,7 @@ export const MemoryWorkspace = forwardRef<
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search keys, content, tags…"
+                    placeholder="Search paths, content, tags…"
                     className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
                   />
                   {searchQuery && (
@@ -686,7 +1078,7 @@ export const MemoryWorkspace = forwardRef<
                 </div>
                 <button
                   type="button"
-                  onClick={handleStartNew}
+                  onClick={() => handleStartNew("plans/")}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -728,9 +1120,22 @@ export const MemoryWorkspace = forwardRef<
               )}
             </div>
 
-            {/* Scrollable List */}
+            {/* Scoped Folder Clear Confirmation Bar */}
+            {confirmClearFolder && (
+              <InlineConfirm
+                variant="bar"
+                className="border-t-0 border-b border-rose-500/30"
+                prompt={`Clear ${confirmFolderFileCount} file${confirmFolderFileCount === 1 ? "" : "s"} in ${confirmClearFolder}/? (context/ stays intact)`}
+                confirmLabel={`Clear ${confirmClearFolder}/`}
+                busy={clearing}
+                onConfirm={() => void handleClearFolder(confirmClearFolder)}
+                onCancel={() => setConfirmClearFolder(null)}
+              />
+            )}
+
+            {/* Scrollable Folder Tree */}
             <div
-              className={`flex-1 overflow-y-auto divide-y divide-zinc-800/80 ${
+              className={`flex-1 overflow-y-auto py-1.5 space-y-1 ${
                 isModal ? "min-h-0" : "max-h-[520px]"
               }`}
             >
@@ -740,105 +1145,139 @@ export const MemoryWorkspace = forwardRef<
                     className="h-4 w-4 animate-spin text-violet-400"
                     aria-hidden="true"
                   />
-                  Loading memories…
+                  Loading memory files…
                 </div>
               ) : (
                 <>
                   {/* New Draft Row */}
                   {selectedId === NEW_NOTE_ID && (
-                    <div className="px-3.5 py-3 bg-violet-500/15 border-l-2 border-l-violet-500 space-y-1">
+                    <div className="px-3.5 py-2.5 bg-violet-500/15 border-l-2 border-l-violet-500 space-y-0.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-xs font-semibold text-violet-200 truncate">
-                          {draftKey.trim() || "untitled-note"}
+                          {normalizedDraftPath || "untitled.md"}
                         </span>
                         <span className="text-[0.625rem] font-medium uppercase tracking-wider text-violet-300 shrink-0">
                           New
                         </span>
                       </div>
-                      <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
-                        {draftContent.trim() || "Drafting new workspace memory…"}
+                      <p className="text-[0.6875rem] text-zinc-400 truncate">
+                        {draftContent.trim() ||
+                          "Drafting new workspace memory file…"}
                       </p>
                     </div>
                   )}
 
-                  {filteredItems.length === 0 && selectedId !== NEW_NOTE_ID ? (
+                  {isFiltering &&
+                  folderGroups.ordered.length === 0 &&
+                  folderGroups.rootItems.length === 0 ? (
                     <div className="py-12 px-4 text-center space-y-1.5">
                       <p className="text-xs text-zinc-300 font-medium">
-                        {searchQuery.trim() || activeTag !== "all"
-                          ? "No memory notes match your filter."
-                          : "No saved workspace memories yet."}
+                        No memory files match your filter.
                       </p>
                       <p className="text-[0.6875rem] text-zinc-500 max-w-xs mx-auto">
-                        {searchQuery.trim() || activeTag !== "all"
-                          ? "Try clearing your search or tag filter."
-                          : "Notes persist across all chats, goals, and scheduled runs in this workspace."}
+                        Try clearing your search or tag filter.
                       </p>
                     </div>
                   ) : (
-                    filteredItems.map((item) => {
-                      const isSelected = selectedId === item.id;
-                      const showDirtyDot = isSelected && isDirty;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            if (selectedId === item.id) {
-                              setMobileDetailOpen(true);
-                              return;
-                            }
-                            attemptAction(() => {
-                              applySelectionToDraft(item.id, memories);
-                              setMobileDetailOpen(true);
-                            });
-                          }}
-                          className={`w-full text-left px-3.5 py-3 space-y-1.5 transition block border-l-2 ${
-                            isSelected
-                              ? "bg-violet-500/15 border-l-violet-500"
-                              : "border-l-transparent hover:bg-zinc-900/60"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`font-mono text-xs font-medium truncate flex items-center gap-1.5 ${
-                                isSelected ? "text-violet-100" : "text-zinc-100"
-                              }`}
-                            >
-                              {showDirtyDot && (
+                    <>
+                      {folderGroups.ordered.map(({ meta, items }) => {
+                        const isCollapsed = Boolean(collapsedFolders[meta.id]);
+                        return (
+                          <div key={meta.id} className="select-none">
+                            <div className="px-2.5 py-1 flex items-center justify-between gap-1.5 hover:bg-zinc-900/60 transition">
+                              <button
+                                type="button"
+                                aria-expanded={!isCollapsed}
+                                onClick={() =>
+                                  setCollapsedFolders((prev) => ({
+                                    ...prev,
+                                    [meta.id]: !isCollapsed,
+                                  }))
+                                }
+                                className="flex-1 min-w-0 flex items-center gap-1.5 py-0.5 text-left"
+                              >
+                                {isCollapsed ? (
+                                  <ChevronRight
+                                    className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <ChevronDown
+                                    className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
                                 <span
-                                  className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
-                                  title="Unsaved changes"
+                                  className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`}
+                                  aria-hidden="true"
                                 />
-                              )}
-                              <span className="truncate">{item.key}</span>
-                            </span>
-                            <span className="text-[0.6875rem] text-zinc-500 shrink-0">
-                              {formatRelativeTime(item.updated_at)}
-                            </span>
-                          </div>
-                          <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed break-words">
-                            {item.content}
-                          </p>
-                          {item.tags.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                              {item.tags.slice(0, 3).map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 text-[0.625rem] font-mono"
+                                <span className="font-mono text-xs font-semibold text-zinc-200 truncate">
+                                  {meta.label}
+                                </span>
+                                <span className="font-mono text-[0.6875rem] text-zinc-500 shrink-0">
+                                  {items.length}
+                                </span>
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartNew(`${meta.id}/`)}
+                                  title={`New file in ${meta.label}`}
+                                  aria-label={`New file in ${meta.label}`}
+                                  className="touch-target h-6 w-6 rounded-md border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 inline-flex items-center justify-center transition"
                                 >
-                                  #{tag}
-                                </span>
-                              ))}
-                              {item.tags.length > 3 && (
-                                <span className="text-[0.625rem] text-zinc-500 font-mono">
-                                  +{item.tags.length - 3}
-                                </span>
-                              )}
+                                  <Plus
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                {meta.allowQuickClear && items.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmClear(false);
+                                      setConfirmClearFolder(meta.id);
+                                    }}
+                                    title={`Clear ${meta.label}`}
+                                    aria-label={`Clear all files in ${meta.label}`}
+                                    className="touch-target h-6 w-6 rounded-md border border-transparent hover:border-rose-500/30 hover:bg-rose-500/10 text-zinc-500 hover:text-rose-300 inline-flex items-center justify-center transition"
+                                  >
+                                    <Trash2
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                )}
+                              </div>
                             </div>
+
+                            {!isCollapsed && (
+                              <div>
+                                {items.length === 0 ? (
+                                  <p className="pl-8 pr-3.5 py-1 text-[0.6875rem] text-zinc-500 italic">
+                                    {meta.description}
+                                  </p>
+                                ) : (
+                                  items.map((item) => renderFileRow(item, true))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {/* Root-level legacy flat keys */}
+                      {folderGroups.rootItems.length > 0 && (
+                        <div className="pt-1.5 mt-1 border-t border-zinc-800/80">
+                          <div className="px-3.5 py-1 text-[0.625rem] font-medium uppercase tracking-wider text-zinc-500">
+                            Root (Unfiled)
+                          </div>
+                          {folderGroups.rootItems.map((item) =>
+                            renderFileRow(item, false),
                           )}
-                        </button>
-                      );
-                    })
+                        </div>
+                      )}
+                    </>
                   )}
                 </>
               )}
@@ -848,7 +1287,7 @@ export const MemoryWorkspace = forwardRef<
             {confirmClear ? (
               <InlineConfirm
                 variant="bar"
-                prompt={`Clear all ${totalCount} note${totalCount === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}?`}
+                prompt={`Clear all ${totalCount} file${totalCount === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}?`}
                 confirmLabel="Clear all"
                 busy={clearing}
                 onConfirm={() => void handleClearAll()}
@@ -857,13 +1296,16 @@ export const MemoryWorkspace = forwardRef<
             ) : (
               <div className="px-3.5 py-2.5 border-t border-zinc-800/80 bg-zinc-950/40 flex items-center justify-between gap-2 text-[0.6875rem] text-zinc-400 shrink-0">
                 <span className="truncate">
-                  {totalCount} note{totalCount === 1 ? "" : "s"}
+                  {totalCount} file{totalCount === 1 ? "" : "s"}
                   {workspaceName ? ` · ${workspaceName}` : ""}
                 </span>
                 {totalCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => setConfirmClear(true)}
+                    onClick={() => {
+                      setConfirmClearFolder(null);
+                      setConfirmClear(true);
+                    }}
                     className="inline-flex items-center gap-1 text-xs text-rose-300 hover:text-rose-200 transition shrink-0"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -874,7 +1316,7 @@ export const MemoryWorkspace = forwardRef<
             )}
           </div>
 
-          {/* RIGHT PANE: Direct Editor */}
+          {/* RIGHT PANE: Path Editor, Rich Preview & Session Handoff */}
           <div
             className={`${
               isModal
@@ -901,7 +1343,7 @@ export const MemoryWorkspace = forwardRef<
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 hover:text-violet-200"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                Back to memories
+                Back to files
               </button>
               <span className="text-[0.6875rem] text-zinc-400">
                 {isDirty ? "Unsaved" : "Saved"}
@@ -915,7 +1357,7 @@ export const MemoryWorkspace = forwardRef<
                 className="px-4 py-2.5 border-b border-amber-400/35 bg-amber-500/15 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
               >
                 <span className="text-amber-200 font-medium">
-                  You have unsaved changes to this note.
+                  You have unsaved changes to this file.
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
@@ -940,13 +1382,13 @@ export const MemoryWorkspace = forwardRef<
               </div>
             )}
 
-            {/* Single-Note Delete Confirmation Banner */}
+            {/* Single-File Delete Confirmation Banner */}
             {confirmDelete && selectedMemory && (
               <InlineConfirm
                 variant="bar"
                 className="border-t-0 border-b border-rose-500/30"
                 prompt={`Delete workspace memory "${selectedMemory.key}"?`}
-                confirmLabel="Delete note"
+                confirmLabel="Delete file"
                 busy={deleting}
                 onConfirm={() => void handleDeleteCurrent()}
                 onCancel={() => setConfirmDelete(false)}
@@ -960,26 +1402,77 @@ export const MemoryWorkspace = forwardRef<
                 </div>
                 <p className="text-xs font-medium text-zinc-200">
                   {totalCount === 0
-                    ? "Create your first workspace memory"
-                    : "Select a memory note to edit"}
+                    ? "Create your first workspace memory file"
+                    : "Select a file to view or edit"}
                 </p>
                 <p className="text-[0.6875rem] text-zinc-500 max-w-xs">
-                  Workspace notes are injected into agent context across chats,
-                  goals, and scheduled automations.
+                  Organize active handoffs in <span className="font-mono text-zinc-400">plans/</span> and{" "}
+                  <span className="font-mono text-zinc-400">designs/</span>, audits in{" "}
+                  <span className="font-mono text-zinc-400">reports/</span>, and durable repo facts in{" "}
+                  <span className="font-mono text-zinc-400">context/</span>.
                 </p>
                 <button
                   type="button"
-                  onClick={handleStartNew}
+                  onClick={() => handleStartNew("plans/")}
                   className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  New Memory Note
+                  New Memory File
                 </button>
               </div>
             ) : (
               <div className="flex-1 flex flex-col min-h-0">
-                {/* Key & Controls Header */}
+                {/* Path, Handoff & Controls Header */}
                 <div className="px-4 py-3 border-b border-zinc-800/80 space-y-2.5 shrink-0">
+                  {/* Contextual Session Handoff Strip (plans/* and designs/* only) */}
+                  {showHandoffStrip && selectedMemory && (
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-full border text-[0.6875rem] font-mono shrink-0 ${
+                            selectedFolder === "plans"
+                              ? "bg-violet-500/15 border-violet-400/35 text-violet-200"
+                              : "bg-amber-500/15 border-amber-400/35 text-amber-200"
+                          }`}
+                        >
+                          {selectedFolder === "plans"
+                            ? "Active Plan"
+                            : "Active Design"}
+                        </span>
+                        <span className="text-[0.6875rem] text-zinc-400 truncate">
+                          Pre-fills a fresh thread composer
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleTriggerHandoff(
+                              selectedFolder === "plans" ? "design" : "plan",
+                              selectedMemory,
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                        >
+                          {selectedFolder === "plans" ? "Design" : "Plan"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleTriggerHandoff("build", selectedMemory)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-xs font-medium transition"
+                        >
+                          <span>Build in New Chat</span>
+                          <ArrowRight
+                            className="h-3 w-3"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-end justify-between gap-2">
                     <div className="flex-1 min-w-[180px]">
                       <div className="flex items-center justify-between gap-2 mb-1">
@@ -987,7 +1480,7 @@ export const MemoryWorkspace = forwardRef<
                           htmlFor="memory-editor-key"
                           className="text-[0.6875rem] font-medium uppercase tracking-wider text-zinc-500"
                         >
-                          Key
+                          Path
                         </label>
                         {selectedMemory && (
                           <span className="text-[0.6875rem] text-zinc-500">
@@ -1004,7 +1497,7 @@ export const MemoryWorkspace = forwardRef<
                         aria-describedby={
                           error ? "memory-workspace-error" : undefined
                         }
-                        placeholder="e.g. architecture, test-setup"
+                        placeholder="e.g. plans/auth-refresh.md, context/conventions.md"
                         className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 font-mono text-xs font-medium text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
                       />
                     </div>
@@ -1043,7 +1536,7 @@ export const MemoryWorkspace = forwardRef<
                           type="button"
                           onClick={() => setConfirmDelete(true)}
                           disabled={deleting}
-                          title="Delete note"
+                          title="Delete file"
                           aria-label={`Delete ${selectedMemory.key}`}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium transition"
                         >
@@ -1054,7 +1547,41 @@ export const MemoryWorkspace = forwardRef<
                     </div>
                   </div>
 
-                  {/* Duplicate key warning */}
+                  {/* Quick Folder Prefix Chips when creating a new file */}
+                  {selectedId === NEW_NOTE_ID && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
+                      <span className="text-zinc-500">Folder:</span>
+                      {CANONICAL_FOLDERS.map((cf) => {
+                        const prefix = `${cf.id}/`;
+                        const active = topFolderOf(normalizedDraftPath) === cf.id ||
+                          draftKey.trim().startsWith(prefix);
+                        return (
+                          <button
+                            key={cf.id}
+                            type="button"
+                            onClick={() => {
+                              const leaf = normalizedDraftPath
+                                ? relativePathInFolder(normalizedDraftPath)
+                                : "";
+                              const nextPath =
+                                leaf === cf.id ? prefix : `${prefix}${leaf}`;
+                              setDraftKey(nextPath);
+                              keyInputRef.current?.focus();
+                            }}
+                            className={`px-2 py-0.5 rounded-md border font-mono transition ${
+                              active
+                                ? "bg-violet-500/15 border-violet-400/35 text-violet-200"
+                                : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+                            }`}
+                          >
+                            {cf.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Duplicate path warning */}
                   {duplicateKeyCollision && (
                     <div className="flex items-center gap-1.5 text-[0.6875rem] text-amber-300">
                       <AlertTriangle
@@ -1062,7 +1589,8 @@ export const MemoryWorkspace = forwardRef<
                         aria-hidden="true"
                       />
                       <span>
-                        Another note already uses this key — saving will overwrite it.
+                        Another file already uses this path — saving will
+                        overwrite it.
                       </span>
                     </div>
                   )}
@@ -1081,7 +1609,9 @@ export const MemoryWorkspace = forwardRef<
                         <button
                           type="button"
                           onClick={() =>
-                            setDraftTags((prev) => prev.filter((t) => t !== tag))
+                            setDraftTags((prev) =>
+                              prev.filter((t) => t !== tag),
+                            )
                           }
                           aria-label={`Remove tag ${tag}`}
                           className="text-violet-300 hover:text-violet-100"
@@ -1114,21 +1644,22 @@ export const MemoryWorkspace = forwardRef<
                         }
                       }}
                       placeholder={
-                        draftTags.length === 0
-                          ? "Add tag + Enter…"
-                          : "Add tag…"
+                        draftTags.length === 0 ? "Add tag + Enter…" : "Add tag…"
                       }
                       className="flex-1 min-w-[96px] bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                     />
                   </div>
                 </div>
 
-                {/* Content Area (Full-height Editor or Markdown Preview) */}
+                {/* Content Area (Editor or Rich Preview by file extension) */}
                 <div className="flex-1 p-4 flex flex-col min-h-[220px] overflow-hidden">
                   {editorMode === "edit" ? (
                     <>
-                      <label htmlFor="memory-editor-content" className="sr-only">
-                        Memory note content
+                      <label
+                        htmlFor="memory-editor-content"
+                        className="sr-only"
+                      >
+                        Memory file content
                       </label>
                       <textarea
                         id="memory-editor-content"
@@ -1137,19 +1668,34 @@ export const MemoryWorkspace = forwardRef<
                         aria-describedby={
                           error ? "memory-workspace-error" : undefined
                         }
-                        placeholder="Write concise Markdown notes, project conventions, or gotchas for agents…"
-                        className="flex-1 w-full min-h-[200px] p-3 rounded-xl border border-zinc-800 bg-zinc-950 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 resize-none"
+                        placeholder="Write concise Markdown plans, HTML mockups, audit reports, or durable repo context…"
+                        className="flex-1 w-full min-h-[200px] p-3 rounded-xl border border-zinc-800 bg-zinc-950 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 resize-none"
                       />
                     </>
+                  ) : !draftContent.trim() ? (
+                    <div className="flex-1 w-full min-h-[200px] p-3.5 rounded-xl border border-zinc-800 bg-zinc-950/60">
+                      <p className="text-xs text-zinc-500 italic">
+                        Nothing to preview yet.
+                      </p>
+                    </div>
+                  ) : isHtmlPreview ? (
+                    <div className="flex-1 w-full min-h-[200px] rounded-xl border border-zinc-800 bg-zinc-950/60 overflow-hidden flex flex-col">
+                      <HtmlPreviewFrame
+                        code={draftContent}
+                        language={previewExt === "svg" ? "svg" : "html"}
+                        fillHeight
+                      />
+                    </div>
                   ) : (
                     <div className="flex-1 w-full min-h-[200px] p-3.5 rounded-xl border border-zinc-800 bg-zinc-950/60 overflow-y-auto">
-                      {draftContent.trim() ? (
-                        <MarkdownContent content={draftContent} compact />
-                      ) : (
-                        <p className="text-xs text-zinc-500 italic">
-                          Nothing to preview yet.
-                        </p>
-                      )}
+                      <MarkdownContent
+                        content={
+                          isMermaidPreview
+                            ? `\`\`\`mermaid\n${draftContent}\n\`\`\``
+                            : draftContent
+                        }
+                        compact
+                      />
                     </div>
                   )}
                 </div>
@@ -1163,7 +1709,9 @@ export const MemoryWorkspace = forwardRef<
                           isDirty ? "bg-amber-400" : "bg-emerald-400"
                         }`}
                       />
-                      <span className={isDirty ? "text-amber-300 font-medium" : ""}>
+                      <span
+                        className={isDirty ? "text-amber-300 font-medium" : ""}
+                      >
                         {isDirty ? "Unsaved changes" : "Saved"}
                       </span>
                     </span>
@@ -1189,7 +1737,7 @@ export const MemoryWorkspace = forwardRef<
                       type="button"
                       disabled={
                         saving ||
-                        !draftKey.trim() ||
+                        !normalizedDraftPath ||
                         !draftContent.trim() ||
                         !isDirty
                       }

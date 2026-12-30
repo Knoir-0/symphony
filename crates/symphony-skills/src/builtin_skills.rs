@@ -27,19 +27,20 @@ min_model_tier: small
 name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
-tools: [files, file]
+tools: [files, file, memory, memories]
 auto_match: [architect, proposal, spec, breakdown, implementation plan, architecture plan, design doc, design plan]
 min_model_tier: small
 ---
 # Implementation Planner Playbook
 
-1. **Inspect Before Proposing**: Use `files` (`action: "list"` / `"find"` / `"grep"`) and `file` (`action: "read"`) to verify every file path, type, and function signature you reference.
+1. **Inspect Before Proposing**: Use `files` (`action: "list"` / `"find"` / `"grep"`) and `file` (`action: "read"`) to verify every file path, type, and function signature you reference. Check `memories` (`list` on `plans/`, `designs/`, `context/`) for existing specs or repo invariants.
 2. **Scope the Change**: Identify the minimal set of files to create, modify, or delete, and note any backwards-compatibility or cross-crate impacts.
 3. **Structure the Plan**:
    - **Goal & Constraints**: 2-sentence summary of what changes and what stays untouched.
    - **File-by-File Changes**: Exact paths, symbols, and concrete behavior changes.
    - **Risks & Edge Cases**: Concurrency, error handling, platform differences, or schema migrations.
    - **Verification Plan**: Exact test and lint commands to run once implemented.
+4. **Fresh-Session Handoff**: For non-trivial changes, offer to save the finalized plan to Workspace Memory at `plans/<slug>.md` (and read/align with `designs/<slug>.*` if present) so implementation can run cleanly in a fresh Agent session and delete the handoff file once verified.
 "#,
         ),
         (
@@ -129,7 +130,7 @@ min_model_tier: small
 name: ui-mockup-designer
 description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
 domain: core_engineering
-tools: [file, files]
+tools: [file, files, memory, memories]
 auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
 min_model_tier: small
 ---
@@ -140,6 +141,7 @@ min_model_tier: small
 3. **Use Symphony Theme Variables**: Style surfaces and controls with the injected CSS variables (`--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent`, `--accent-fg`, `--success`, `--warning`, `--danger`) so mockups automatically match dark and light themes.
 4. **Fit Both Desktop & Mobile (380px)**: Use fluid layouts (`flex-wrap`, responsive CSS Grid), include a concise `<title>` or `<h1>`–`<h3>` (shown in Symphony's Canvas Focus dock), and keep inline widgets compact (`<= 420px` tall) unless designing a full-screen expandable layout.
 5. **Respect Sandbox Isolation**: The preview runs in an opaque-origin sandbox (`allow-scripts allow-forms`, no `allow-same-origin`). Keep interactive state in memory and never depend on `localStorage`, cookies, or `window.__TAURI__`.
+6. **Save Approved Designs for Handoff**: Once a layout or interactive mock-up is approved, offer to save the compact design spec (or approved `.html`/`.svg`) in Workspace Memory at `designs/<slug>.md` (or `designs/<slug>.html`) so a Plan or fresh Agent Build session can reference it directly and delete it once built.
 "#,
         ),
         (

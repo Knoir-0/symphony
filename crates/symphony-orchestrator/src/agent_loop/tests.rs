@@ -6504,7 +6504,7 @@ fn memory_and_memories_tools_support_crud_edit_list_and_search() {
     assert!(listed_by_tag.output.contains("`bug-report`"));
     assert!(!listed_by_tag.output.contains("`easter-eggs`"));
 
-    // 6. `memories` search matches across content/tags and returns compact excerpts
+    // 6. `memories` grep (and legacy `search` alias) matches content/tags and returns path:line hits
     let searched = execute_memories_tool(
         &store,
         ws.id,
@@ -6512,9 +6512,9 @@ fn memory_and_memories_tools_support_crud_edit_list_and_search() {
         Instant::now(),
     );
     assert!(searched.success);
-    assert!(searched.output.contains("`easter-eggs`"));
+    assert!(searched.output.contains("easter-eggs:"));
     assert!(searched.output.contains("Secret #2: dog"));
-    assert!(!searched.output.contains("`bug-report`"));
+    assert!(!searched.output.contains("bug-report:"));
 
     let empty_search = execute_memories_tool(
         &store,
@@ -6590,6 +6590,140 @@ fn memory_and_memories_tools_support_crud_edit_list_and_search() {
         .get_workspace_memory_by_key(ws.id, "bug-report")
         .unwrap()
         .is_none());
+
+    // 10. Virtual filesystem parity with `files`/`file`: list, find, grep, sliced read, move, copy
+    assert!(execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "write", "path": "/plans//auth.md", "content": "line 1\nstep 1: token refresh\nline 3", "tags": ["plan"] }),
+        Instant::now(),
+    )
+    .success);
+    assert!(execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "write", "path": "designs/auth.html", "content": "<div>auth modal</div>", "tags": ["design"] }),
+        Instant::now(),
+    )
+    .success);
+    assert!(execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "write", "path": "context/rules.md", "content": "keep fast", "tags": ["rules"] }),
+        Instant::now(),
+    )
+    .success);
+
+    // `memories` list with folder prefix
+    let plans_only = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "list", "path": "plans/" }),
+        Instant::now(),
+    );
+    assert!(plans_only.success);
+    assert!(plans_only.output.contains("plans/auth.md"));
+    assert!(!plans_only.output.contains("designs/auth.html"));
+    assert!(!plans_only.output.contains("context/rules.md"));
+
+    // `memories` find with glob pattern
+    let html_found = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "find", "pattern": "*.html" }),
+        Instant::now(),
+    );
+    assert!(html_found.success);
+    assert!(html_found.output.contains("designs/auth.html"));
+    assert!(!html_found.output.contains("plans/auth.md"));
+
+    // `memories` grep returns `path:line:text` matches with optional context_lines
+    let grepped = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "grep", "path": "plans", "query": "token\\s+refresh", "context_lines": 1 }),
+        Instant::now(),
+    );
+    assert!(grepped.success);
+    assert!(grepped
+        .output
+        .contains("plans/auth.md:2:step 1: token refresh"));
+    assert!(grepped.output.contains("plans/auth.md-1-line 1"));
+    assert!(grepped.output.contains("plans/auth.md-3-line 3"));
+
+    // Legacy `search` alias still works
+    let search_scoped = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "search", "path": "designs", "query": "auth" }),
+        Instant::now(),
+    );
+    assert!(search_scoped.success);
+    assert!(search_scoped
+        .output
+        .contains("designs/auth.html:1:<div>auth modal</div>"));
+    assert!(!search_scoped.output.contains("plans/auth.md"));
+
+    // `memory` read with start_line/end_line returns numbered slice (mirroring `file` read)
+    let sliced = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "read", "path": "plans/auth.md", "start_line": 2, "end_line": 2 }),
+        Instant::now(),
+    );
+    assert!(sliced.success);
+    assert!(sliced.output.contains("(lines 2-2 of 3)"));
+    assert!(sliced.output.contains("2 | step 1: token refresh"));
+    assert!(!sliced.output.contains("line 1"));
+
+    // Reject traversal path
+    let bad_path = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "write", "path": "plans/../escape.md", "content": "nope" }),
+        Instant::now(),
+    );
+    assert!(!bad_path.success);
+
+    // Copy duplicates file while keeping source intact
+    let copied = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "copy", "path": "plans/auth.md", "dest_path": "reports/auth-snapshot.md" }),
+        Instant::now(),
+    );
+    assert!(copied.success, "copy failed: {}", copied.output);
+    assert!(store
+        .get_workspace_memory_by_key(ws.id, "plans/auth.md")
+        .unwrap()
+        .is_some());
+    assert!(store
+        .get_workspace_memory_by_key(ws.id, "reports/auth-snapshot.md")
+        .unwrap()
+        .is_some());
+
+    // Move/rename preserves content & tags and normalizes legacy aliases to path/dest_path
+    let (norm_name, norm_args) = symphony_skills::normalize_legacy_tool_call(
+        "memory",
+        &json!({ "action": "mv", "from": "plans/auth.md", "destination": "context/auth-adr.md" }),
+    );
+    assert_eq!(norm_name, "memory");
+    assert_eq!(norm_args["action"], "move");
+    assert_eq!(norm_args["path"], "plans/auth.md");
+    assert_eq!(norm_args["dest_path"], "context/auth-adr.md");
+
+    let moved = execute_memory_tool(&store, ws.id, &norm_args, Instant::now());
+    assert!(moved.success, "move failed: {}", moved.output);
+    assert!(store
+        .get_workspace_memory_by_key(ws.id, "plans/auth.md")
+        .unwrap()
+        .is_none());
+    let moved_row = store
+        .get_workspace_memory_by_key(ws.id, "context/auth-adr.md")
+        .unwrap()
+        .expect("moved row present");
+    assert_eq!(moved_row.content, "line 1\nstep 1: token refresh\nline 3");
+    assert_eq!(moved_row.tags, vec!["plan".to_string()]);
 }
 
 #[test]

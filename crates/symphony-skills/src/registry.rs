@@ -262,11 +262,54 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
     };
+    let normalize_memory_args = |args: &Value| -> Value {
+        let mut obj = args.as_object().cloned().unwrap_or_default();
+        let has_path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_path {
+            let alias = obj
+                .get("key")
+                .or_else(|| obj.get("from"))
+                .or_else(|| obj.get("source"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            if let Some(p) = alias {
+                obj.insert("path".to_string(), Value::String(p));
+            }
+        }
+        let has_dest = obj
+            .get("dest_path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_dest {
+            let dest = obj
+                .get("to")
+                .or_else(|| obj.get("destination"))
+                .or_else(|| obj.get("new_key"))
+                .or_else(|| obj.get("target_path"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            if let Some(d) = dest {
+                obj.insert("dest_path".to_string(), Value::String(d));
+            }
+        }
+        Value::Object(obj)
+    };
+    let with_memory_action = |action: &str| -> (String, Value) {
+        let (_, forced) = with_forced_action("memory", action);
+        ("memory".to_string(), normalize_memory_args(&forced))
+    };
     let normalize_memory_recall = || -> (String, Value) {
-        if has_non_empty("key") {
-            with_forced_action("memory", "read")
-        } else if has_non_empty("query") || has_non_empty("pattern") {
-            with_forced_action("memories", "search")
+        if has_non_empty("path") || has_non_empty("key") {
+            with_memory_action("read")
+        } else if has_non_empty("query") {
+            with_forced_action("memories", "grep")
+        } else if has_non_empty("pattern") {
+            with_forced_action("memories", "find")
         } else {
             with_forced_action("memories", "list")
         }
@@ -284,10 +327,13 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "copy_file" | "cp" => with_action("file", "copy"),
         "revert_file" | "restore_file" => with_action("file", "revert"),
         "recall_memory" => normalize_memory_recall(),
-        "save_memory" => with_forced_action("memory", "write"),
-        "delete_memory" => with_forced_action("memory", "delete"),
+        "save_memory" => with_memory_action("write"),
+        "delete_memory" => with_memory_action("delete"),
+        "move_memory" | "rename_memory" => with_memory_action("move"),
+        "copy_memory" => with_memory_action("copy"),
         "list_memories" => with_forced_action("memories", "list"),
-        "search_memories" => with_forced_action("memories", "search"),
+        "find_memories" => with_forced_action("memories", "find"),
+        "search_memories" | "grep_memories" => with_forced_action("memories", "grep"),
         "web_search" => with_action("web", "search"),
         "fetch_url" => with_action("web", "fetch"),
         "stackoverflow" | "stackoverflow_search" => {
@@ -436,22 +482,36 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
             }
         },
         "memory" => match arguments.get("action").and_then(Value::as_str) {
-            Some("list") => ("memories".to_string(), arguments.clone()),
-            Some("search" | "find" | "grep") => with_forced_action("memories", "search"),
+            Some("list" | "ls") => with_forced_action("memories", "list"),
+            Some("find") => ("memories".to_string(), arguments.clone()),
+            Some("grep" | "search") => with_forced_action("memories", "grep"),
             Some("recall") => normalize_memory_recall(),
-            Some("save") => with_forced_action("memory", "write"),
-            _ => ("memory".to_string(), arguments.clone()),
+            Some("cat") => with_memory_action("read"),
+            Some("save") => with_memory_action("write"),
+            Some("mv" | "rename") => with_memory_action("move"),
+            Some("cp") => with_memory_action("copy"),
+            Some("rm") => with_memory_action("delete"),
+            _ => ("memory".to_string(), normalize_memory_args(arguments)),
         },
         "memories" => match arguments.get("action").and_then(Value::as_str) {
-            Some("list" | "search") => ("memories".to_string(), arguments.clone()),
-            Some("find" | "grep") => with_forced_action("memories", "search"),
+            Some("list" | "find" | "grep") => ("memories".to_string(), arguments.clone()),
+            Some("ls") => with_forced_action("memories", "list"),
+            Some("search") => with_forced_action("memories", "grep"),
             Some("recall") => normalize_memory_recall(),
-            Some("save") => with_forced_action("memory", "write"),
-            Some("read" | "write" | "edit" | "delete") => ("memory".to_string(), arguments.clone()),
+            Some("cat") => with_memory_action("read"),
+            Some("save") => with_memory_action("write"),
+            Some("mv" | "rename") => with_memory_action("move"),
+            Some("cp") => with_memory_action("copy"),
+            Some("rm") => with_memory_action("delete"),
+            Some("read" | "write" | "edit" | "delete" | "move" | "copy") => {
+                ("memory".to_string(), normalize_memory_args(arguments))
+            }
             Some(_) => ("memories".to_string(), arguments.clone()),
             None => {
-                let inferred = if has_non_empty("query") || has_non_empty("pattern") {
-                    "search"
+                let inferred = if has_non_empty("query") {
+                    "grep"
+                } else if has_non_empty("pattern") {
+                    "find"
                 } else {
                     "list"
                 };
@@ -620,7 +680,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memories".into(),
-            description: "Read-only workspace memory discovery: 'list' keys/tags/sizes (optional 'tag') or 'search' keys/tags/content returning compact excerpts.".into(),
+            description: "Read-only workspace memory search (mirrors `files`): 'list' folder/paths, 'find' paths by glob/substring, or 'grep' regex/text returning path:line matches.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
@@ -628,12 +688,16 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "search"],
-                        "description": "Operation: 'list' or 'search'."
+                        "enum": ["list", "find", "grep"],
+                        "description": "Operation: 'list', 'find', or 'grep'."
                     },
-                    "query": { "type": "string", "description": "For 'search': keyword query across keys, tags, and content." },
+                    "path": { "type": "string", "description": "Optional folder prefix scope (e.g. 'plans/', 'designs/', 'reports/', 'context/')." },
+                    "pattern": { "type": "string", "description": "For 'find': glob or substring path pattern (e.g. '*.html', 'auth')." },
+                    "query": { "type": "string", "description": "For 'grep': regex or literal query across memory content." },
+                    "context_lines": { "type": "integer", "description": "For 'grep': surrounding context lines (0-5, default 0)." },
+                    "case_sensitive": { "type": "boolean", "description": "For 'grep': case-sensitive (default false)." },
                     "tag": { "type": "string", "description": "Optional tag filter." },
-                    "max_results": { "type": "integer", "description": "Max entries (1-200, default 50)." }
+                    "max_results": { "type": "integer", "description": "Max entries or matches (1-200, default 50)." }
                 }
             }),
             permissions: vec![ToolPermission::Read],
@@ -645,19 +709,21 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memory".into(),
-            description: "Single-entry durable workspace memory in SQLite (no task logs): 'read', 'write' (create/overwrite), 'edit' (surgical update), or 'delete'.".into(),
+            description: "Workspace memory file ops (mirrors `file`, SQLite + mesh-synced): 'read' (optional start_line/end_line), 'write', 'edit', 'delete', or 'move'/'copy' (path -> dest_path). Organize under plans/, designs/, reports/, context/, or custom folders.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["action", "key"],
+                "required": ["action", "path"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read", "write", "edit", "delete"],
-                        "description": "Memory operation."
+                        "enum": ["read", "write", "edit", "delete", "move", "copy"],
+                        "description": "Memory file operation."
                     },
-                    "key": { "type": "string", "description": "Reusable topic key." },
-                    "content": { "type": "string", "description": "For 'write': concise Markdown bullets (prefer 'edit' for targeted updates)." },
+                    "path": { "type": "string", "description": "Virtual file path (e.g. 'plans/auth.md', 'designs/ui.html', 'reports/audit.md', 'context/conventions.md')." },
+                    "start_line": { "type": "integer", "description": "For 'read': optional 1-based start line." },
+                    "end_line": { "type": "integer", "description": "For 'read': optional 1-based inclusive end line." },
+                    "content": { "type": "string", "description": "For 'write': full file content (prefer 'edit' for targeted updates)." },
                     "target": { "type": "string", "description": "For 'edit': exact existing text to replace." },
                     "replacement": { "type": "string", "description": "For 'edit': replacement text." },
                     "edits": {
@@ -672,6 +738,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                             }
                         }
                     },
+                    "dest_path": { "type": "string", "description": "For 'move'/'copy': destination virtual file path." },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'write' or 'edit'." }
                 }
             }),

@@ -20,6 +20,8 @@ futures-util.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 tracing.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

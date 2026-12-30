@@ -1360,7 +1360,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
 
     let sys_prompt = if read_only {
         format!(
-            "{DEFAULT_SYSTEM_PROMPT}\nYou are in Plan mode inside the registered workspace `{}`. Use your read-only tools and skills to inspect the codebase, research requirements, and produce a clear, actionable implementation plan without modifying any files.",
+            "{DEFAULT_SYSTEM_PROMPT}\nYou are in Plan mode inside the registered workspace `{}`. Use your read-only tools and skills to inspect the codebase, research requirements, and produce a clear, actionable implementation plan or design without modifying repo files. When a plan or design is ready for a fresh build session, offer to save it in Workspace Memory under `plans/` or `designs/`.",
             workspace.name
         )
     } else {

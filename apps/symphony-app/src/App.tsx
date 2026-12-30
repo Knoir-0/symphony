@@ -2088,7 +2088,13 @@ export default function App() {
     }
   }, [activeGoalId, clearGoalUnread]);
 
-  async function handleCreateSession(projectId?: string | null) {
+  async function handleCreateSession(
+    projectId?: string | null,
+    options?: {
+      composeMode?: OrchestrateComposeMode;
+      initialPrompt?: string;
+    },
+  ) {
     try {
       setBannerError(null);
       setRoutePopoverOpen(false);
@@ -2105,6 +2111,14 @@ export default function App() {
       setMessagesByGoal((prev) => ({ ...prev, [created.id]: [] }));
       setToolInvocationsByGoal((prev) => ({ ...prev, [created.id]: [] }));
       setLiveStreamBlocksByGoal((prev) => ({ ...prev, [created.id]: [] }));
+      if (options?.composeMode) {
+        const mode = options.composeMode;
+        setComposeModeByGoal((prev) => ({ ...prev, [created.id]: mode }));
+      }
+      if (options?.initialPrompt !== undefined) {
+        const prompt = options.initialPrompt;
+        setPromptInputByGoal((prev) => ({ ...prev, [created.id]: prompt }));
+      }
       setActiveGoalId(created.id);
       if (targetProjectId) {
         setActiveProjectId(targetProjectId);
@@ -3811,7 +3825,7 @@ export default function App() {
             onSelectProjectFolder={() => void handleSelectProjectFolder()}
             onAddManualFolder={handleAddManualFolder}
             onRemoveProject={(proj) => void handleRemoveProject(proj)}
-            onCreateSession={(pid) => void handleCreateSession(pid)}
+            onCreateSession={(pid, opts) => void handleCreateSession(pid, opts)}
             onDeleteSession={(gid) => void handleDeleteSession(gid)}
             onSyncFleet={() => void handleSyncFleet()}
             onLoadModel={(mid) => void handleLoadModel(mid)}

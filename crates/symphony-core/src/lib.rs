@@ -21,7 +21,9 @@ pub use notifications::{
     NotificationCategory, NotificationDeepLink, NotificationPreferences, NotificationRecord,
     NotificationResolution, NotificationSeverity, NotificationSummary, NotificationUpsertInput,
 };
-pub use store::SymphonyStore;
+pub use store::{
+    memory_path_matches_prefix, normalize_memory_path, normalize_memory_prefix, SymphonyStore,
+};
 
 #[cfg(test)]
 mod tests {

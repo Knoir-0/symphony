@@ -934,7 +934,7 @@ min_model_tier: medium
     fn normalize_legacy_tool_call_handles_memory_and_memories_mixups() {
         use serde_json::json;
 
-        // Plural/singular mixups
+        // Plural/singular mixups (aligned with files/file: list/find/grep + read/write/edit/delete/move/copy)
         let (n, a) = normalize_legacy_tool_call("memory", &json!({"action": "list"}));
         assert_eq!(n, "memories");
         assert_eq!(a["action"], "list");
@@ -942,22 +942,23 @@ min_model_tier: medium
         let (n, a) =
             normalize_legacy_tool_call("memory", &json!({"action": "search", "query": "auth"}));
         assert_eq!(n, "memories");
-        assert_eq!(a["action"], "search");
+        assert_eq!(a["action"], "grep");
 
         let (n, a) =
             normalize_legacy_tool_call("memories", &json!({"action": "find", "pattern": "arch"}));
         assert_eq!(n, "memories");
-        assert_eq!(a["action"], "search");
+        assert_eq!(a["action"], "find");
 
         let (n, a) =
             normalize_legacy_tool_call("memories", &json!({"action": "grep", "query": "token"}));
         assert_eq!(n, "memories");
-        assert_eq!(a["action"], "search");
+        assert_eq!(a["action"], "grep");
 
         let (n, a) =
             normalize_legacy_tool_call("memories", &json!({"action": "read", "key": "arch"}));
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "read");
+        assert_eq!(a["path"], "arch");
 
         let (n, a) = normalize_legacy_tool_call(
             "memories",
@@ -965,58 +966,90 @@ min_model_tier: medium
         );
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "write");
+        assert_eq!(a["path"], "arch");
 
-        // Legacy action aliases: save -> write, recall -> read/search/list
+        // Legacy action aliases: save -> write, mv -> move, cp -> copy, recall -> read/grep/find/list
         let (n, a) = normalize_legacy_tool_call(
             "memory",
             &json!({"action": "save", "key": "k", "content": "v"}),
         );
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "write");
+        assert_eq!(a["path"], "k");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "memory",
+            &json!({"action": "cp", "key": "plans/a.md", "to": "plans/b.md"}),
+        );
+        assert_eq!(n, "memory");
+        assert_eq!(a["action"], "copy");
+        assert_eq!(a["path"], "plans/a.md");
+        assert_eq!(a["dest_path"], "plans/b.md");
 
         let (n, a) =
             normalize_legacy_tool_call("memory", &json!({"action": "recall", "key": "arch"}));
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "read");
+        assert_eq!(a["path"], "arch");
 
         let (n, a) =
             normalize_legacy_tool_call("memory", &json!({"action": "recall", "query": "arch"}));
         assert_eq!(n, "memories");
-        assert_eq!(a["action"], "search");
+        assert_eq!(a["action"], "grep");
 
         let (n, a) = normalize_legacy_tool_call("memory", &json!({"action": "recall"}));
         assert_eq!(n, "memories");
         assert_eq!(a["action"], "list");
 
-        // Omitted action on memories infers list vs search
+        // Omitted action on memories infers list vs find vs grep (mirroring files)
         let (n, a) = normalize_legacy_tool_call("memories", &json!({}));
         assert_eq!(n, "memories");
         assert_eq!(a["action"], "list");
 
+        let (n, a) = normalize_legacy_tool_call("memories", &json!({"pattern": "*.html"}));
+        assert_eq!(n, "memories");
+        assert_eq!(a["action"], "find");
+
         let (n, a) = normalize_legacy_tool_call("memories", &json!({"query": "ci"}));
         assert_eq!(n, "memories");
-        assert_eq!(a["action"], "search");
+        assert_eq!(a["action"], "grep");
 
         // Legacy standalone tool names
         let (n, a) = normalize_legacy_tool_call("recall_memory", &json!({"key": "k"}));
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "read");
+        assert_eq!(a["path"], "k");
 
         let (n, a) =
             normalize_legacy_tool_call("save_memory", &json!({"key": "k", "content": "v"}));
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "write");
+        assert_eq!(a["path"], "k");
 
         let (n, a) = normalize_legacy_tool_call("delete_memory", &json!({"key": "k"}));
         assert_eq!(n, "memory");
         assert_eq!(a["action"], "delete");
+        assert_eq!(a["path"], "k");
 
         let (n, a) = normalize_legacy_tool_call("list_memories", &json!({}));
         assert_eq!(n, "memories");
         assert_eq!(a["action"], "list");
 
+        let (n, a) = normalize_legacy_tool_call("find_memories", &json!({"pattern": "plans/*"}));
+        assert_eq!(n, "memories");
+        assert_eq!(a["action"], "find");
+
         let (n, a) = normalize_legacy_tool_call("search_memories", &json!({"query": "k"}));
         assert_eq!(n, "memories");
-        assert_eq!(a["action"], "search");
+        assert_eq!(a["action"], "grep");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "copy_memory",
+            &json!({"path": "plans/a.md", "dest_path": "plans/b.md"}),
+        );
+        assert_eq!(n, "memory");
+        assert_eq!(a["action"], "copy");
+        assert_eq!(a["path"], "plans/a.md");
+        assert_eq!(a["dest_path"], "plans/b.md");
     }
 }

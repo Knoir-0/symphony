@@ -9,9 +9,59 @@ use crate::domain::{
     McpServerRecord, NodeId, ToolInvocationRecord, WorkspaceMemory, WorkspaceMemorySyncBundle,
     WorkspaceMemorySyncDigest, WorkspaceMemorySyncRecord,
 };
-use crate::error::Result;
+use crate::error::{Result, SymphonyError};
 
 use super::{parse_dt, parse_uuid, SymphonyStore};
+
+/// Normalizes a virtual workspace memory path (e.g. `"/plans//auth.md/"` -> `"plans/auth.md"`).
+///
+/// Backwards-compatible with legacy flat keys (`"build-cmd"` -> `"build-cmd"`). Rejects empty
+/// paths, control characters, and `.` / `..` traversal segments.
+pub fn normalize_memory_path(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("memory path must not be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("memory path must not contain control characters".to_string());
+    }
+    let unified = trimmed.replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in unified.split('/') {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return Err("memory path must not contain '.' or '..' segments".to_string());
+        }
+        segments.push(seg);
+    }
+    if segments.is_empty() {
+        return Err("memory path must not be empty".to_string());
+    }
+    Ok(segments.join("/"))
+}
+
+/// Normalizes a folder prefix for `memories` `list`/`search` scoping.
+///
+/// Returns `Ok(None)` for empty, `"."`, or `"/"` (root scope), or `Ok(Some(normalized))`
+/// otherwise.
+pub fn normalize_memory_prefix(raw: &str) -> std::result::Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == "/" || trimmed == "\\" {
+        return Ok(None);
+    }
+    normalize_memory_path(trimmed).map(Some)
+}
+
+/// Returns true when `key` equals `prefix` or lies inside the virtual directory `prefix/`.
+pub fn memory_path_matches_prefix(key: &str, prefix: &str) -> bool {
+    key == prefix
+        || (key.len() > prefix.len()
+            && key.as_bytes()[prefix.len()] == b'/'
+            && key.starts_with(prefix))
+}
 
 impl SymphonyStore {
     /// Persists an audited record of an agent tool invocation for UI traces and debugging.
@@ -106,7 +156,7 @@ impl SymphonyStore {
         tags: Vec<String>,
     ) -> Result<WorkspaceMemory> {
         let now = Utc::now();
-        let trimmed_key = key.trim().to_string();
+        let trimmed_key = normalize_memory_path(key).map_err(SymphonyError::Validation)?;
         let trimmed_content = content.trim().to_string();
         let tags_json = serde_json::to_string(&tags)?;
         let guard = self.lock()?;
@@ -150,6 +200,10 @@ impl SymphonyStore {
         workspace_id: Uuid,
         key: &str,
     ) -> Result<Option<WorkspaceMemory>> {
+        let lookup_key = match normalize_memory_path(key) {
+            Ok(k) => k,
+            Err(_) => return Ok(None),
+        };
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
             "SELECT id, workspace_id, key, content, tags_json, updated_at
@@ -157,7 +211,7 @@ impl SymphonyStore {
              WHERE workspace_id = ?1 AND key = ?2 AND deleted_at IS NULL",
         )?;
         let row = stmt
-            .query_row(params![workspace_id.to_string(), key.trim()], |row| {
+            .query_row(params![workspace_id.to_string(), &lookup_key], |row| {
                 let tags_s: String = row.get(4)?;
                 Ok(WorkspaceMemory {
                     id: parse_uuid(&row.get::<_, String>(0)?),
@@ -222,15 +276,198 @@ impl SymphonyStore {
     }
 
     pub fn delete_workspace_memory_by_key(&self, workspace_id: Uuid, key: &str) -> Result<bool> {
+        let lookup_key = match normalize_memory_path(key) {
+            Ok(k) => k,
+            Err(_) => return Ok(false),
+        };
         let now = Utc::now().to_rfc3339();
         let guard = self.lock()?;
         let affected = guard.execute(
             "UPDATE workspace_memories
              SET deleted_at = ?3, updated_at = ?3
              WHERE workspace_id = ?1 AND key = ?2 AND deleted_at IS NULL",
-            params![workspace_id.to_string(), key.trim(), now],
+            params![workspace_id.to_string(), &lookup_key, now],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Atomically moves/renames a workspace memory file from `from_key` to `to_key`.
+    ///
+    /// Soft-deletes the source key and upserts the destination key within a single SQLite
+    /// transaction so mesh replication propagates the rename cleanly via tombstone + upsert.
+    /// Returns `Ok(None)` if `from_key` does not exist.
+    pub fn move_workspace_memory(
+        &self,
+        workspace_id: Uuid,
+        from_key: &str,
+        to_key: &str,
+    ) -> Result<Option<WorkspaceMemory>> {
+        let from_norm = normalize_memory_path(from_key).map_err(SymphonyError::Validation)?;
+        let to_norm = normalize_memory_path(to_key).map_err(SymphonyError::Validation)?;
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        let ws_s = workspace_id.to_string();
+
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+
+        let existing: Option<WorkspaceMemory> = tx
+            .query_row(
+                "SELECT id, workspace_id, key, content, tags_json, updated_at
+                 FROM workspace_memories
+                 WHERE workspace_id = ?1 AND key = ?2 AND deleted_at IS NULL",
+                params![&ws_s, &from_norm],
+                |row| {
+                    let tags_s: String = row.get(4)?;
+                    Ok(WorkspaceMemory {
+                        id: parse_uuid(&row.get::<_, String>(0)?),
+                        workspace_id: parse_uuid(&row.get::<_, String>(1)?),
+                        key: row.get(2)?,
+                        content: row.get(3)?,
+                        tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                        updated_at: parse_dt(&row.get::<_, String>(5)?),
+                    })
+                },
+            )
+            .optional()?;
+
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+
+        if from_norm == to_norm {
+            return Ok(Some(existing));
+        }
+
+        let tags_json = serde_json::to_string(&existing.tags)?;
+        let new_id = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO workspace_memories (id, workspace_id, key, content, tags_json, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
+             ON CONFLICT(workspace_id, key) DO UPDATE SET
+                content = excluded.content,
+                tags_json = excluded.tags_json,
+                updated_at = excluded.updated_at,
+                deleted_at = NULL",
+            params![
+                new_id.to_string(),
+                &ws_s,
+                &to_norm,
+                &existing.content,
+                &tags_json,
+                &now_s,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE workspace_memories
+             SET deleted_at = ?3, updated_at = ?3
+             WHERE workspace_id = ?1 AND key = ?2 AND deleted_at IS NULL",
+            params![&ws_s, &from_norm, &now_s],
+        )?;
+
+        let stored_id: Uuid = tx
+            .query_row(
+                "SELECT id FROM workspace_memories WHERE workspace_id = ?1 AND key = ?2",
+                params![&ws_s, &to_norm],
+                |row| Ok(parse_uuid(&row.get::<_, String>(0)?)),
+            )
+            .unwrap_or(new_id);
+
+        tx.commit()?;
+
+        Ok(Some(WorkspaceMemory {
+            id: stored_id,
+            workspace_id,
+            key: to_norm,
+            content: existing.content,
+            tags: existing.tags,
+            updated_at: now,
+        }))
+    }
+
+    /// Atomically copies a workspace memory file from `from_key` to `to_key`, leaving `from_key`
+    /// intact. Returns `Ok(None)` if `from_key` does not exist.
+    pub fn copy_workspace_memory(
+        &self,
+        workspace_id: Uuid,
+        from_key: &str,
+        to_key: &str,
+    ) -> Result<Option<WorkspaceMemory>> {
+        let from_norm = normalize_memory_path(from_key).map_err(SymphonyError::Validation)?;
+        let to_norm = normalize_memory_path(to_key).map_err(SymphonyError::Validation)?;
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        let ws_s = workspace_id.to_string();
+
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+
+        let existing: Option<WorkspaceMemory> = tx
+            .query_row(
+                "SELECT id, workspace_id, key, content, tags_json, updated_at
+                 FROM workspace_memories
+                 WHERE workspace_id = ?1 AND key = ?2 AND deleted_at IS NULL",
+                params![&ws_s, &from_norm],
+                |row| {
+                    let tags_s: String = row.get(4)?;
+                    Ok(WorkspaceMemory {
+                        id: parse_uuid(&row.get::<_, String>(0)?),
+                        workspace_id: parse_uuid(&row.get::<_, String>(1)?),
+                        key: row.get(2)?,
+                        content: row.get(3)?,
+                        tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                        updated_at: parse_dt(&row.get::<_, String>(5)?),
+                    })
+                },
+            )
+            .optional()?;
+
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+
+        if from_norm == to_norm {
+            return Ok(Some(existing));
+        }
+
+        let tags_json = serde_json::to_string(&existing.tags)?;
+        let new_id = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO workspace_memories (id, workspace_id, key, content, tags_json, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
+             ON CONFLICT(workspace_id, key) DO UPDATE SET
+                content = excluded.content,
+                tags_json = excluded.tags_json,
+                updated_at = excluded.updated_at,
+                deleted_at = NULL",
+            params![
+                new_id.to_string(),
+                &ws_s,
+                &to_norm,
+                &existing.content,
+                &tags_json,
+                &now_s,
+            ],
+        )?;
+
+        let stored_id: Uuid = tx
+            .query_row(
+                "SELECT id FROM workspace_memories WHERE workspace_id = ?1 AND key = ?2",
+                params![&ws_s, &to_norm],
+                |row| Ok(parse_uuid(&row.get::<_, String>(0)?)),
+            )
+            .unwrap_or(new_id);
+
+        tx.commit()?;
+
+        Ok(Some(WorkspaceMemory {
+            id: stored_id,
+            workspace_id,
+            key: to_norm,
+            content: existing.content,
+            tags: existing.tags,
+            updated_at: now,
+        }))
     }
 
     pub fn clear_workspace_memories(&self, workspace_id: Uuid) -> Result<usize> {
@@ -553,6 +790,90 @@ mod tests {
             .list_workspace_memories(ws.id, None)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn memory_path_normalization_prefix_matching_and_atomic_move() {
+        assert_eq!(
+            normalize_memory_path(" /plans//auth-refresh.md/ ").unwrap(),
+            "plans/auth-refresh.md"
+        );
+        assert_eq!(
+            normalize_memory_path(r"designs\ui\modal.html").unwrap(),
+            "designs/ui/modal.html"
+        );
+        assert_eq!(normalize_memory_path("build-cmd").unwrap(), "build-cmd");
+        assert!(normalize_memory_path("").is_err());
+        assert!(normalize_memory_path("/").is_err());
+        assert!(normalize_memory_path("plans/../secret").is_err());
+        assert!(normalize_memory_path("plans/./draft").is_err());
+
+        assert_eq!(normalize_memory_prefix("").unwrap(), None);
+        assert_eq!(normalize_memory_prefix("/").unwrap(), None);
+        assert_eq!(normalize_memory_prefix(".").unwrap(), None);
+        assert_eq!(
+            normalize_memory_prefix("/plans/").unwrap(),
+            Some("plans".to_string())
+        );
+
+        assert!(memory_path_matches_prefix("plans/auth.md", "plans"));
+        assert!(memory_path_matches_prefix("plans", "plans"));
+        assert!(!memory_path_matches_prefix("plans-old/auth.md", "plans"));
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", "/tmp/demo", "main")
+            .unwrap();
+        store
+            .upsert_workspace_memory(ws.id, "/plans//auth.md", "step 1", vec!["plan".into()])
+            .unwrap();
+        let moved = store
+            .move_workspace_memory(ws.id, "plans/auth.md", "/context/auth-decision.md")
+            .unwrap()
+            .expect("source exists");
+        assert_eq!(moved.key, "context/auth-decision.md");
+        assert_eq!(moved.content, "step 1");
+        assert_eq!(moved.tags, vec!["plan".to_string()]);
+        assert!(store
+            .get_workspace_memory_by_key(ws.id, "plans/auth.md")
+            .unwrap()
+            .is_none());
+        assert!(store
+            .get_workspace_memory_by_key(ws.id, "context/auth-decision.md")
+            .unwrap()
+            .is_some());
+
+        // Tombstone is preserved in sync records so peers observe the move cleanly.
+        let sync_records = store.list_workspace_memory_sync_records(ws.id).unwrap();
+        assert!(sync_records
+            .iter()
+            .any(|r| r.key == "plans/auth.md" && r.deleted_at.is_some()));
+        assert!(sync_records
+            .iter()
+            .any(|r| r.key == "context/auth-decision.md" && r.deleted_at.is_none()));
+
+        // Moving missing key returns Ok(None)
+        assert!(store
+            .move_workspace_memory(ws.id, "plans/missing.md", "context/x.md")
+            .unwrap()
+            .is_none());
+
+        // Copy duplicates content + tags while preserving source
+        let copied = store
+            .copy_workspace_memory(ws.id, "context/auth-decision.md", "reports/auth-copy.md")
+            .unwrap()
+            .expect("copy source exists");
+        assert_eq!(copied.key, "reports/auth-copy.md");
+        assert_eq!(copied.content, "step 1");
+        assert_eq!(copied.tags, vec!["plan".to_string()]);
+        assert!(store
+            .get_workspace_memory_by_key(ws.id, "context/auth-decision.md")
+            .unwrap()
+            .is_some());
+        assert!(store
+            .copy_workspace_memory(ws.id, "missing.md", "reports/nope.md")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

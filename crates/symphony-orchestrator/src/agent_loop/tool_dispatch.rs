@@ -3,6 +3,8 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use grep_regex::RegexMatcherBuilder;
+use grep_searcher::{SearcherBuilder, Sink, SinkContext, SinkMatch};
 use serde_json::{json, Value};
 use symphony_core::domain::{NodeCapability, RegisteredWorkspace};
 use symphony_core::permissions::{
@@ -11,7 +13,9 @@ use symphony_core::permissions::{
     PermissionRule, PermissionScopeLevel, PolicyEvaluation, PolicyPreset, ToolInvocation,
     WebAction,
 };
-use symphony_core::SymphonyStore;
+use symphony_core::{
+    memory_path_matches_prefix, normalize_memory_path, normalize_memory_prefix, SymphonyStore,
+};
 use symphony_exec::{
     execute_custom_js_tool, JsToolCapabilities, JsToolRunRequest, ToolExecutionOutput,
 };
@@ -564,15 +568,34 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("list");
-            if action == "search" {
-                let q = canon_args
-                    .get("query")
-                    .or_else(|| canon_args.get("pattern"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                format!("memories search: {q}")
-            } else {
-                "memories list".to_string()
+            match action {
+                "find" => {
+                    let pat = canon_args
+                        .get("pattern")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!("memories find: {pat}")
+                }
+                "grep" | "search" => {
+                    let q = canon_args
+                        .get("query")
+                        .or_else(|| canon_args.get("pattern"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!("memories {action}: {q}")
+                }
+                _ => {
+                    if let Some(path) = canon_args
+                        .get("path")
+                        .or_else(|| canon_args.get("prefix"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        format!("memories list: {path}")
+                    } else {
+                        "memories list".to_string()
+                    }
+                }
             }
         }
         "memory" => {
@@ -580,12 +603,24 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("?");
-            let key = canon_args
-                .get("key")
+            let path = canon_args
+                .get("path")
+                .or_else(|| canon_args.get("key"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("?");
-            format!("memory {action}: {key}")
+            if matches!(action, "move" | "copy") {
+                let dest = canon_args
+                    .get("dest_path")
+                    .or_else(|| canon_args.get("to"))
+                    .or_else(|| canon_args.get("destination"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("?");
+                format!("memory {action}: {path} -> {dest}")
+            } else {
+                format!("memory {action}: {path}")
+            }
         }
         other => other.to_string(),
     }
@@ -826,7 +861,7 @@ pub(super) fn evaluate_tool_call(
                 .and_then(Value::as_str)
                 .unwrap_or("read")
             {
-                "write" | "save" | "edit" => MemoryAction::Save,
+                "write" | "save" | "edit" | "move" | "copy" => MemoryAction::Save,
                 "delete" => MemoryAction::Delete,
                 _ => MemoryAction::Recall,
             };
@@ -947,6 +982,122 @@ fn extract_memory_snippet(content: &str, query_lower: Option<&str>) -> String {
     }
 }
 
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+struct MemoryGrepSink<'a> {
+    path: &'a str,
+    results: &'a mut Vec<String>,
+    match_count: &'a mut usize,
+    max_matches: usize,
+    line_cap: usize,
+}
+
+impl Sink for MemoryGrepSink<'_> {
+    type Error = std::io::Error;
+
+    fn matched(
+        &mut self,
+        _searcher: &grep_searcher::Searcher,
+        mat: &SinkMatch<'_>,
+    ) -> std::result::Result<bool, Self::Error> {
+        let base_line = mat.line_number().unwrap_or(1);
+        let raw = mat
+            .bytes()
+            .strip_suffix(b"\n")
+            .unwrap_or(mat.bytes())
+            .strip_suffix(b"\r")
+            .unwrap_or_else(|| mat.bytes().strip_suffix(b"\n").unwrap_or(mat.bytes()));
+        let text = String::from_utf8_lossy(raw);
+        for (offset, line) in text.split('\n').enumerate() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let formatted = format!("{}:{}:{}", self.path, base_line + offset as u64, line);
+            self.results.push(truncate_grep_line(&formatted, 320));
+            if self.results.len() >= self.line_cap {
+                break;
+            }
+        }
+        *self.match_count += 1;
+        Ok(*self.match_count < self.max_matches && self.results.len() < self.line_cap)
+    }
+
+    fn context(
+        &mut self,
+        _searcher: &grep_searcher::Searcher,
+        ctx: &SinkContext<'_>,
+    ) -> std::result::Result<bool, Self::Error> {
+        if self.results.len() >= self.line_cap {
+            return Ok(false);
+        }
+        let line_num = ctx.line_number().unwrap_or(1);
+        let raw = ctx
+            .bytes()
+            .strip_suffix(b"\n")
+            .unwrap_or(ctx.bytes())
+            .strip_suffix(b"\r")
+            .unwrap_or_else(|| ctx.bytes().strip_suffix(b"\n").unwrap_or(ctx.bytes()));
+        let text = String::from_utf8_lossy(raw);
+        let formatted = format!("{}-{}-{}", self.path, line_num, text);
+        self.results.push(truncate_grep_line(&formatted, 320));
+        Ok(self.results.len() < self.line_cap)
+    }
+
+    fn context_break(
+        &mut self,
+        _searcher: &grep_searcher::Searcher,
+    ) -> std::result::Result<bool, Self::Error> {
+        if self.results.len() < self.line_cap {
+            self.results.push("--".to_string());
+        }
+        Ok(self.results.len() < self.line_cap)
+    }
+}
+
+fn truncate_grep_line(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+pub(super) fn memory_folder_sort_rank(key: &str) -> (u8, &str) {
+    match key.split_once('/').map(|(dir, _)| dir) {
+        Some("plans") => (0, key),
+        Some("designs") => (1, key),
+        Some("reports") => (2, key),
+        Some("context") => (3, key),
+        Some(_) => (4, key),
+        None => (5, key),
+    }
+}
+
 pub(super) fn execute_memories_tool(
     store: &SymphonyStore,
     workspace_id: Uuid,
@@ -963,6 +1114,18 @@ pub(super) fn execute_memories_tool(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let path_prefix = match arguments
+        .get("path")
+        .or_else(|| arguments.get("prefix"))
+        .or_else(|| arguments.get("folder"))
+        .and_then(Value::as_str)
+    {
+        Some(raw) => match normalize_memory_prefix(raw) {
+            Ok(p) => p,
+            Err(err) => return ToolExecutionOutput::err("memories", err, 0),
+        },
+        None => None,
+    };
     let max_results = arguments
         .get("max_results")
         .and_then(Value::as_u64)
@@ -981,13 +1144,23 @@ pub(super) fn execute_memories_tool(
                     );
                 }
             };
+            if let Some(ref prefix) = path_prefix {
+                mems.retain(|m| memory_path_matches_prefix(&m.key, prefix));
+            }
             if let Some(t) = tag {
                 mems.retain(|m| m.tags.iter().any(|mt| mt.eq_ignore_ascii_case(t)));
             }
+            mems.sort_by(|a, b| {
+                memory_folder_sort_rank(&a.key).cmp(&memory_folder_sort_rank(&b.key))
+            });
             if mems.is_empty() {
-                let msg = match tag {
-                    Some(t) => format!("No workspace memories found with tag `{t}`."),
-                    None => "No workspace memories found.".to_string(),
+                let msg = match (&path_prefix, tag) {
+                    (Some(p), Some(t)) => {
+                        format!("No workspace memories found under `{p}/` with tag `{t}`.")
+                    }
+                    (Some(p), None) => format!("No workspace memories found under `{p}/`."),
+                    (None, Some(t)) => format!("No workspace memories found with tag `{t}`."),
+                    (None, None) => "No workspace memories found.".to_string(),
                 };
                 return ToolExecutionOutput::ok(
                     "memories",
@@ -1019,21 +1192,14 @@ pub(super) fn execute_memories_tool(
                 started.elapsed().as_millis() as u64,
             )
         }
-        "search" => {
-            let query = arguments
-                .get("query")
-                .or_else(|| arguments.get("pattern"))
+        "find" => {
+            let pattern = arguments
+                .get("pattern")
+                .or_else(|| arguments.get("query"))
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if query.is_none() && tag.is_none() {
-                return ToolExecutionOutput::err(
-                    "memories",
-                    "memories search requires a non-empty 'query' (or 'tag'); use action='list' to list all keys",
-                    0,
-                );
-            }
-            let mut mems = match store.list_workspace_memories(workspace_id, query) {
+                .unwrap_or("");
+            let mut mems = match store.list_workspace_memories(workspace_id, None) {
                 Ok(m) => m,
                 Err(e) => {
                     return ToolExecutionOutput::err(
@@ -1043,30 +1209,40 @@ pub(super) fn execute_memories_tool(
                     );
                 }
             };
+            if let Some(ref prefix) = path_prefix {
+                mems.retain(|m| memory_path_matches_prefix(&m.key, prefix));
+            }
             if let Some(t) = tag {
                 mems.retain(|m| m.tags.iter().any(|mt| mt.eq_ignore_ascii_case(t)));
             }
+            if !pattern.is_empty() {
+                let pat_lower = pattern.to_ascii_lowercase();
+                mems.retain(|m| {
+                    let key_lower = m.key.to_ascii_lowercase();
+                    simple_glob_match(&pat_lower, &key_lower) || key_lower.contains(&pat_lower)
+                });
+            }
+            mems.sort_by(|a, b| {
+                memory_folder_sort_rank(&a.key).cmp(&memory_folder_sort_rank(&b.key))
+            });
             if mems.is_empty() {
                 return ToolExecutionOutput::ok(
                     "memories",
-                    "No matching workspace memories found.",
+                    format!("No memory files matched pattern '{pattern}'."),
                     started.elapsed().as_millis() as u64,
                 );
             }
-            let query_lower = query.map(str::to_ascii_lowercase);
             let total = mems.len();
             let shown = total.min(max_results);
             let mut lines = mems
                 .iter()
                 .take(shown)
                 .map(|m| {
-                    let snippet = extract_memory_snippet(&m.content, query_lower.as_deref());
                     format!(
-                        "- `{}`{} ({} chars): {}",
+                        "- `{}`{} ({} chars)",
                         m.key,
                         format_memory_tags(&m.tags),
-                        m.content.chars().count(),
-                        snippet
+                        m.content.chars().count()
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1074,18 +1250,183 @@ pub(super) fn execute_memories_tool(
             if total > shown {
                 lines.push_str(&format!("\n...({total} total; showing {shown})"));
             }
-            lines.push_str(
-                "\nUse `memory` (`action=\"read\"`, `key=\"...\"`) to read a full entry.",
-            );
             ToolExecutionOutput::ok(
                 "memories",
-                format!("Matching Workspace Memories:\n{lines}"),
+                format!("Matching Memory Files:\n{lines}"),
                 started.elapsed().as_millis() as u64,
             )
         }
+        "grep" | "search" => {
+            let query = arguments
+                .get("query")
+                .or_else(|| arguments.get("pattern"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if query.is_none() && tag.is_none() && path_prefix.is_none() {
+                return ToolExecutionOutput::err(
+                    "memories",
+                    "memories grep requires a non-empty 'query' (or 'path'/'tag'); use action='list' to list all paths",
+                    0,
+                );
+            }
+            let mut mems = match store.list_workspace_memories(workspace_id, None) {
+                Ok(m) => m,
+                Err(e) => {
+                    return ToolExecutionOutput::err(
+                        "memories",
+                        e.to_string(),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+            };
+            if let Some(ref prefix) = path_prefix {
+                mems.retain(|m| memory_path_matches_prefix(&m.key, prefix));
+            }
+            if let Some(t) = tag {
+                mems.retain(|m| m.tags.iter().any(|mt| mt.eq_ignore_ascii_case(t)));
+            }
+            mems.sort_by(|a, b| {
+                memory_folder_sort_rank(&a.key).cmp(&memory_folder_sort_rank(&b.key))
+            });
+
+            let Some(query) = query else {
+                if mems.is_empty() {
+                    return ToolExecutionOutput::ok(
+                        "memories",
+                        "No matching workspace memories found.",
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+                let total = mems.len();
+                let shown = total.min(max_results);
+                let mut lines = mems
+                    .iter()
+                    .take(shown)
+                    .map(|m| {
+                        let snippet = extract_memory_snippet(&m.content, None);
+                        format!(
+                            "- `{}`{} ({} chars): {}",
+                            m.key,
+                            format_memory_tags(&m.tags),
+                            m.content.chars().count(),
+                            snippet
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if total > shown {
+                    lines.push_str(&format!("\n...({total} total; showing {shown})"));
+                }
+                return ToolExecutionOutput::ok(
+                    "memories",
+                    format!("Matching Workspace Memories:\n{lines}"),
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+
+            let case_sensitive = arguments
+                .get("case_sensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let context_lines = arguments
+                .get("context_lines")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).min(5))
+                .unwrap_or(0);
+            let max_matches = arguments
+                .get("max_matches")
+                .or_else(|| arguments.get("max_results"))
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).clamp(1, 200))
+                .unwrap_or(max_results);
+            let line_cap = max_matches
+                .saturating_mul(context_lines * 2 + 2)
+                .max(max_matches);
+
+            let matcher = RegexMatcherBuilder::new()
+                .case_insensitive(!case_sensitive)
+                .build(query)
+                .or_else(|_| {
+                    RegexMatcherBuilder::new()
+                        .case_insensitive(!case_sensitive)
+                        .fixed_strings(true)
+                        .build(query)
+                });
+            let matcher = match matcher {
+                Ok(m) => m,
+                Err(e) => {
+                    return ToolExecutionOutput::err(
+                        "memories",
+                        format!("invalid grep query '{query}': {e}"),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+            };
+
+            let mut searcher = SearcherBuilder::new()
+                .line_number(true)
+                .before_context(context_lines)
+                .after_context(context_lines)
+                .build();
+            let mut results: Vec<String> = Vec::new();
+            let mut match_count = 0usize;
+            let query_lower = query.to_ascii_lowercase();
+
+            for m in &mems {
+                if match_count >= max_matches || results.len() >= line_cap {
+                    break;
+                }
+                let before = match_count;
+                let mut sink = MemoryGrepSink {
+                    path: &m.key,
+                    results: &mut results,
+                    match_count: &mut match_count,
+                    max_matches,
+                    line_cap,
+                };
+                let _ = searcher.search_slice(&matcher, m.content.as_bytes(), &mut sink);
+                if match_count == before {
+                    let path_hit = if case_sensitive {
+                        m.key.contains(query) || m.tags.iter().any(|t| t.contains(query))
+                    } else {
+                        m.key.to_ascii_lowercase().contains(&query_lower)
+                            || m.tags
+                                .iter()
+                                .any(|t| t.to_ascii_lowercase().contains(&query_lower))
+                    };
+                    if path_hit && results.len() < line_cap {
+                        let snippet = extract_memory_snippet(&m.content, Some(&query_lower));
+                        results.push(truncate_grep_line(
+                            &format!(
+                                "{}:0:[path/tag]{}: {}",
+                                m.key,
+                                format_memory_tags(&m.tags),
+                                snippet
+                            ),
+                            320,
+                        ));
+                        match_count += 1;
+                    }
+                }
+            }
+
+            if results.is_empty() {
+                return ToolExecutionOutput::ok(
+                    "memories",
+                    "No matching workspace memories found.",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let mut out = results.join("\n");
+            if match_count >= max_matches {
+                out.push_str(&format!("\n...(capped at {max_matches} matches)"));
+            }
+            ToolExecutionOutput::ok("memories", out, started.elapsed().as_millis() as u64)
+        }
         other => ToolExecutionOutput::err(
             "memories",
-            format!("unsupported memories action '{other}'; use list or search"),
+            format!("unsupported memories action '{other}'; use list, find, or grep"),
             0,
         ),
     }
@@ -1102,34 +1443,67 @@ pub(super) fn execute_memory_tool(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    let raw_key = arguments
+        .get("path")
+        .or_else(|| arguments.get("key"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     match action {
         "read" => {
-            let key = arguments
-                .get("key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if key.is_empty() {
+            if raw_key.is_empty() {
                 return ToolExecutionOutput::err(
                     "memory",
-                    "memory read requires a non-empty 'key'; use `memories` (`action=\"list\"` or `action=\"search\"`) to discover keys",
+                    "memory read requires a non-empty 'path'; use `memories` (`action=\"list\"`, `\"find\"`, or `\"grep\"`) to discover paths",
                     0,
                 );
             }
-            match store.get_workspace_memory_by_key(workspace_id, key) {
-                Ok(Some(m)) => ToolExecutionOutput::ok(
-                    "memory",
-                    format!(
-                        "Workspace Memory `{}`{}:\n{}",
-                        m.key,
-                        format_memory_tags(&m.tags),
-                        m.content
-                    ),
-                    started.elapsed().as_millis() as u64,
-                ),
+            let key = match normalize_memory_path(raw_key) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            let start_line = arguments
+                .get("start_line")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).max(1));
+            let end_line = arguments
+                .get("end_line")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            match store.get_workspace_memory_by_key(workspace_id, &key) {
+                Ok(Some(m)) => {
+                    let body = if start_line.is_some() || end_line.is_some() {
+                        let all_lines: Vec<&str> = m.content.lines().collect();
+                        let total = all_lines.len();
+                        let start = start_line.unwrap_or(1).max(1);
+                        let end = end_line
+                            .unwrap_or((start + 399).min(total.max(1)))
+                            .min(total)
+                            .max(start.saturating_sub(1));
+                        let mut out = format!(
+                            "Workspace Memory `{}`{} (lines {start}-{end} of {total}):\n",
+                            m.key,
+                            format_memory_tags(&m.tags)
+                        );
+                        if start <= total {
+                            for (idx, line) in all_lines[(start - 1)..end].iter().enumerate() {
+                                out.push_str(&format!("{:>5} | {}\n", start + idx, line));
+                            }
+                        }
+                        out
+                    } else {
+                        format!(
+                            "Workspace Memory `{}`{}:\n{}",
+                            m.key,
+                            format_memory_tags(&m.tags),
+                            m.content
+                        )
+                    };
+                    ToolExecutionOutput::ok("memory", body, started.elapsed().as_millis() as u64)
+                }
                 Ok(None) => ToolExecutionOutput::ok(
                     "memory",
-                    format!("No workspace memory found with key `{key}`."),
+                    format!("No workspace memory found at `{key}`."),
                     started.elapsed().as_millis() as u64,
                 ),
                 Err(e) => ToolExecutionOutput::err(
@@ -1140,25 +1514,24 @@ pub(super) fn execute_memory_tool(
             }
         }
         "write" => {
-            let key = arguments
-                .get("key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
             let content = arguments
                 .get("content")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
             let tags = extract_memory_tags(arguments).unwrap_or_default();
-            if key.is_empty() || content.is_empty() {
+            if raw_key.is_empty() || content.is_empty() {
                 return ToolExecutionOutput::err(
                     "memory",
-                    "memory write requires non-empty 'key' and 'content'",
+                    "memory write requires non-empty 'path' and 'content'",
                     0,
                 );
             }
-            let existing = match store.get_workspace_memory_by_key(workspace_id, key) {
+            let key = match normalize_memory_path(raw_key) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            let existing = match store.get_workspace_memory_by_key(workspace_id, &key) {
                 Ok(m) => m,
                 Err(e) => {
                     return ToolExecutionOutput::err(
@@ -1168,7 +1541,7 @@ pub(super) fn execute_memory_tool(
                     );
                 }
             };
-            match store.upsert_workspace_memory(workspace_id, key, content, tags) {
+            match store.upsert_workspace_memory(workspace_id, &key, content, tags) {
                 Ok(mem) => {
                     let msg = if let Some(prev) = existing {
                         format!(
@@ -1194,18 +1567,18 @@ pub(super) fn execute_memory_tool(
             }
         }
         "edit" => {
-            let key = arguments
-                .get("key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if key.is_empty() {
+            if raw_key.is_empty() {
                 return ToolExecutionOutput::err(
                     "memory",
                     "memory edit requires a non-empty 'key'",
                     0,
                 );
             }
+            let key = match normalize_memory_path(raw_key) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            let key = key.as_str();
             let mut edits: Vec<(&str, &str)> = Vec::new();
             if let Some(arr) = arguments.get("edits").and_then(Value::as_array) {
                 if arr.is_empty() {
@@ -1350,20 +1723,111 @@ pub(super) fn execute_memory_tool(
                 ),
             }
         }
-        "delete" => {
-            let key = arguments
-                .get("key")
+        "move" => {
+            let raw_to = arguments
+                .get("dest_path")
+                .or_else(|| arguments.get("to"))
+                .or_else(|| arguments.get("destination"))
+                .or_else(|| arguments.get("new_key"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if key.is_empty() {
+            if raw_key.is_empty() || raw_to.is_empty() {
                 return ToolExecutionOutput::err(
                     "memory",
-                    "memory delete requires a non-empty 'key'",
+                    "memory move requires non-empty 'path' and 'dest_path'",
                     0,
                 );
             }
-            match store.delete_workspace_memory_by_key(workspace_id, key) {
+            let from_key = match normalize_memory_path(raw_key) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            let to_key = match normalize_memory_path(raw_to) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            match store.move_workspace_memory(workspace_id, &from_key, &to_key) {
+                Ok(Some(mem)) => ToolExecutionOutput::ok(
+                    "memory",
+                    format!(
+                        "Moved workspace memory `{from_key}` -> `{}` ({} chars).",
+                        mem.key,
+                        mem.content.chars().count()
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(None) => ToolExecutionOutput::err(
+                    "memory",
+                    format!("workspace memory `{from_key}` not found"),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "memory",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "copy" => {
+            let raw_to = arguments
+                .get("dest_path")
+                .or_else(|| arguments.get("to"))
+                .or_else(|| arguments.get("destination"))
+                .or_else(|| arguments.get("new_key"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_key.is_empty() || raw_to.is_empty() {
+                return ToolExecutionOutput::err(
+                    "memory",
+                    "memory copy requires non-empty 'path' and 'dest_path'",
+                    0,
+                );
+            }
+            let from_key = match normalize_memory_path(raw_key) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            let to_key = match normalize_memory_path(raw_to) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            match store.copy_workspace_memory(workspace_id, &from_key, &to_key) {
+                Ok(Some(mem)) => ToolExecutionOutput::ok(
+                    "memory",
+                    format!(
+                        "Copied workspace memory `{from_key}` -> `{}` ({} chars).",
+                        mem.key,
+                        mem.content.chars().count()
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(None) => ToolExecutionOutput::err(
+                    "memory",
+                    format!("workspace memory `{from_key}` not found"),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "memory",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "delete" => {
+            if raw_key.is_empty() {
+                return ToolExecutionOutput::err(
+                    "memory",
+                    "memory delete requires a non-empty 'path'",
+                    0,
+                );
+            }
+            let key = match normalize_memory_path(raw_key) {
+                Ok(k) => k,
+                Err(err) => return ToolExecutionOutput::err("memory", err, 0),
+            };
+            match store.delete_workspace_memory_by_key(workspace_id, &key) {
                 Ok(true) => ToolExecutionOutput::ok(
                     "memory",
                     format!("Deleted workspace memory `{key}`."),
@@ -1371,7 +1835,7 @@ pub(super) fn execute_memory_tool(
                 ),
                 Ok(false) => ToolExecutionOutput::ok(
                     "memory",
-                    format!("No workspace memory found with key `{key}`."),
+                    format!("No workspace memory found at `{key}`."),
                     started.elapsed().as_millis() as u64,
                 ),
                 Err(e) => ToolExecutionOutput::err(
@@ -1383,7 +1847,9 @@ pub(super) fn execute_memory_tool(
         }
         other => ToolExecutionOutput::err(
             "memory",
-            format!("unsupported memory action '{other}'; use read, write, edit, or delete"),
+            format!(
+                "unsupported memory action '{other}'; use read, write, edit, delete, move, or copy"
+            ),
             0,
         ),
     }

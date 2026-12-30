@@ -262,7 +262,13 @@ export interface OrchestrateViewProps {
   onSelectProjectFolder: () => void;
   onAddManualFolder: (e: FormEvent) => void;
   onRemoveProject: (project: RegisteredWorkspace) => void;
-  onCreateSession: (projectId?: string | null) => void;
+  onCreateSession: (
+    projectId?: string | null,
+    options?: {
+      composeMode?: OrchestrateComposeMode;
+      initialPrompt?: string;
+    },
+  ) => void;
   onDeleteSession: (goalId: string) => void;
   onSyncFleet: () => void;
   onLoadModel: (modelId: string) => void;
@@ -898,6 +904,20 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       onSetMobileProjectsOpen(true);
     }
   }, [onSetMobileProjectsOpen]);
+
+  const handleMemoryHandoff = useCallback(
+    (handoff: { mode: "plan" | "agent"; prompt: string }) => {
+      if (!activeMemoryProjectId) return;
+      const targetProjectId = activeMemoryProjectId;
+      setActiveMemoryProjectId(null);
+      returnToMobileProjectsRef.current = false;
+      onCreateSession(targetProjectId, {
+        composeMode: handoff.mode,
+        initialPrompt: handoff.prompt,
+      });
+    },
+    [activeMemoryProjectId, onCreateSession],
+  );
 
   const executeSlashCommand = useCallback(
     async (rawInput: string): Promise<boolean> => {
@@ -2060,7 +2080,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   </span>
                   {memoryCountByProject[activeMemoryProject.id] != null && (
                     <span className="hex-badge inline-flex items-center font-mono text-[0.6875rem] px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 shrink-0">
-                      {memoryCountByProject[activeMemoryProject.id]} note
+                      {memoryCountByProject[activeMemoryProject.id]} file
                       {memoryCountByProject[activeMemoryProject.id] === 1
                         ? ""
                         : "s"}
@@ -2091,6 +2111,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onStatusNotice={handleMemoryStatusNotice}
                 onCountChange={handleMemoryCountChange}
                 onRequestClose={handleMemoryRequestClose}
+                onHandoff={handleMemoryHandoff}
               />
             </>
           ) : (

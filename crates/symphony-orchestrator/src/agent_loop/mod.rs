@@ -570,9 +570,9 @@ where
     let has_memories = allowed_tool_names.contains("memories");
     if has_memory || has_memories {
         let guidance = match (has_memories, has_memory) {
-            (true, true) => "\n\nWorkspace Memory: Store only durable cross-session facts (preferences, decisions, gotchas)—no task logs or code-readable facts. Use `memories` (`list`/`search`) and `memory` (`read`/`write`/`edit`/`delete`) by `key`.",
-            (true, false) => "\n\nWorkspace Memory: Use `memories` (`list`/`search`) to inspect durable cross-session workspace notes.",
-            (false, true) => "\n\nWorkspace Memory: Store only durable cross-session facts (preferences, decisions, gotchas)—no task logs or code-readable facts. Use `memory` (`read`/`write`/`edit`/`delete`) by `key`.",
+            (true, true) => "\n\nWorkspace Memory: Virtual filesystem organized under `plans/` (active plans, delete after verified build), `designs/` (active UI/UX specs & mockups, delete after verified build), `reports/` (point-in-time audits/RCAs), and `context/` (durable conventions, decisions, gotchas); custom subfolders allowed, never dump turn logs. For non-trivial work, encourage saving approved plans/designs for a fresh build session and pruning them once built. Mirrors `files`/`file`: use `memories` (`list`/`find`/`grep`) and `memory` (`read`/`write`/`edit`/`delete`/`move`/`copy`) by `path`.",
+            (true, false) => "\n\nWorkspace Memory: Use `memories` (`list`/`find`/`grep`, optional `path`/`tag`) to inspect workspace files under `plans/`, `designs/`, `reports/`, and `context/`.",
+            (false, true) => "\n\nWorkspace Memory: Virtual filesystem organized under `plans/`, `designs/` (ephemeral handoffs; delete after verified build), `reports/` (audits/RCAs), and `context/` (durable facts)—never dump turn logs. Use `memory` (`read`/`write`/`edit`/`delete`/`move`/`copy`) by `path`.",
             (false, false) => unreachable!(),
         };
         enriched_system.push_str(guidance);
@@ -722,13 +722,41 @@ where
     }
 
     if has_memory || has_memories {
-        if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
+        if let Ok(mut memories) = store.list_workspace_memories(config.workspace.id, None) {
             if !memories.is_empty() {
+                memories.sort_by(|a, b| {
+                    tool_dispatch::memory_folder_sort_rank(&a.key)
+                        .cmp(&tool_dispatch::memory_folder_sort_rank(&b.key))
+                });
                 let mut block = String::from(
-                    "Workspace Memories (read selectively with `memory` `action=\"read\"` by `key`, or search with `memories`; keep concise and prune stale entries):\n",
+                    "Workspace Memories (paths only — read selectively with `memory` `action=\"read\"`, or inspect with `memories` `list`/`find`/`grep`; prune completed `plans/` & `designs/` after build):\n",
                 );
-                for m in &memories {
-                    block.push_str(&format!("- `{}`\n", m.key));
+                const COMPACT_PATH_CAP: usize = 40;
+                if memories.len() <= COMPACT_PATH_CAP {
+                    for m in &memories {
+                        block.push_str(&format!("- `{}`\n", m.key));
+                    }
+                } else {
+                    let mut folder_counts: std::collections::BTreeMap<&str, usize> =
+                        std::collections::BTreeMap::new();
+                    for m in &memories {
+                        let top = m.key.split_once('/').map(|(d, _)| d);
+                        if matches!(top, Some("plans" | "designs")) {
+                            block.push_str(&format!("- `{}`\n", m.key));
+                        } else {
+                            *folder_counts.entry(top.unwrap_or("(root)")).or_insert(0) += 1;
+                        }
+                    }
+                    for (folder, count) in folder_counts {
+                        let label = if folder == "(root)" {
+                            "(root)".to_string()
+                        } else {
+                            format!("{folder}/")
+                        };
+                        block.push_str(&format!(
+                            "- `{label}` ({count} files — call `memories` `list`)\n"
+                        ));
+                    }
                 }
                 turn_context_sections.push(block.trim_end().to_string());
             }
