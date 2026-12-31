@@ -47,10 +47,9 @@ fn is_gemma4_model(model_id: Option<&str>) -> bool {
 
 fn remote_subtask_thinking_level(
     manifest: &symphony_core::domain::CapabilityManifest,
-    requested: Option<ThinkingLevel>,
 ) -> Option<ThinkingLevel> {
     if !is_small_edge_peer(manifest) {
-        return requested;
+        return None;
     }
     // Gemma 4 E2B/E4B frequently ignores closed empty `<|channel>thought\n<channel|>` prefills on
     // analytical prompts and emits raw reasoning without reopening `<|channel>thought`, bypassing
@@ -444,25 +443,6 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
         system_prompt: String,
         user_prompt: String,
     ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
-        self.execute_on_remote_worker_with_thinking(
-            worker_id,
-            task_id,
-            lease_id,
-            system_prompt,
-            user_prompt,
-            None,
-        )
-    }
-
-    fn execute_on_remote_worker_with_thinking(
-        &self,
-        worker_id: NodeId,
-        task_id: Uuid,
-        lease_id: Uuid,
-        system_prompt: String,
-        user_prompt: String,
-        thinking_level: Option<ThinkingLevel>,
-    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
         Box::pin(async move {
             let peer_entry = self
                 .inner
@@ -494,10 +474,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     messages: Vec::new(),
                     tools: Vec::new(),
-                    thinking_level: remote_subtask_thinking_level(
-                        &peer_entry.manifest,
-                        thinking_level,
-                    ),
+                    thinking_level: remote_subtask_thinking_level(&peer_entry.manifest),
                     max_tokens: remote_subtask_max_tokens(&peer_entry.manifest, false),
                     thought_budget_tokens: remote_subtask_thought_budget(&peer_entry.manifest),
                 })
@@ -536,15 +513,6 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
         system_prompt: String,
         user_prompt: String,
     ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
-        self.execute_on_local_conductor_with_thinking(system_prompt, user_prompt, None)
-    }
-
-    fn execute_on_local_conductor_with_thinking(
-        &self,
-        system_prompt: String,
-        user_prompt: String,
-        thinking_level: Option<ThinkingLevel>,
-    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
         Box::pin(async move {
             let cfg = self.inner.runtime.node_config()?;
             let messages = vec![
@@ -571,9 +539,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     .supervisor()
                     .stream_chat_completion(
                         &messages,
-                        ChatCompletionOptions::new()
-                            .with_temperature(Some(0.2))
-                            .with_thinking(thinking_level),
+                        ChatCompletionOptions::new().with_temperature(Some(0.2)),
                         &mut noop,
                     )
                     .await?;
@@ -636,10 +602,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     model_id: None,
                     temperature: Some(0.2),
                     stream: false,
-                    thinking_level: remote_subtask_thinking_level(
-                        &fallback_peer.manifest,
-                        thinking_level,
-                    ),
+                    thinking_level: None,
                     agent_messages: Vec::new(),
                     tools: Vec::new(),
                     goal_id: None,
@@ -705,27 +668,6 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
         openai_tools: Vec<serde_json::Value>,
         on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
     ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
-        self.execute_on_remote_worker_with_tools_streaming_with_thinking(
-            worker_id,
-            task_id,
-            lease_id,
-            messages,
-            openai_tools,
-            on_token_progress,
-            None,
-        )
-    }
-
-    fn execute_on_remote_worker_with_tools_streaming_with_thinking(
-        &self,
-        worker_id: NodeId,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: Vec<AgentChatMessage>,
-        openai_tools: Vec<serde_json::Value>,
-        on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
-        thinking_level: Option<ThinkingLevel>,
-    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
         Box::pin(async move {
             let peer_entry = self
                 .inner
@@ -757,10 +699,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     messages,
                     tools: openai_tools.clone(),
-                    thinking_level: remote_subtask_thinking_level(
-                        &peer_entry.manifest,
-                        thinking_level,
-                    ),
+                    thinking_level: remote_subtask_thinking_level(&peer_entry.manifest),
                     max_tokens: remote_subtask_max_tokens(
                         &peer_entry.manifest,
                         !openai_tools.is_empty(),
@@ -802,15 +741,6 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<serde_json::Value>,
     ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
-        self.execute_on_local_conductor_with_tools_and_thinking(messages, openai_tools, None)
-    }
-
-    fn execute_on_local_conductor_with_tools_and_thinking(
-        &self,
-        messages: Vec<AgentChatMessage>,
-        openai_tools: Vec<serde_json::Value>,
-        thinking_level: Option<ThinkingLevel>,
-    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
         Box::pin(async move {
             let cfg = self.inner.runtime.node_config()?;
             let has_local_model = self.inner.runtime.resolve_llama_binary().is_some()
@@ -832,7 +762,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     .stream_chat_completion_with_tools(
                         &messages,
                         tools_slice,
-                        ChatCompletionOptions::new().with_thinking(thinking_level),
+                        ChatCompletionOptions::new(),
                         |_| {},
                     )
                     .await?;
@@ -867,8 +797,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 .filter_map(|m| m.content.as_deref())
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            self.execute_on_local_conductor_with_thinking(sys, user, thinking_level)
-                .await
+            self.execute_on_local_conductor(sys, user).await
         })
     }
 }
@@ -1111,11 +1040,7 @@ mod tests {
             7.1,
         );
         assert_eq!(
-            remote_subtask_thinking_level(&android_gemma4, None),
-            Some(ThinkingLevel::Low)
-        );
-        assert_eq!(
-            remote_subtask_thinking_level(&android_gemma4, Some(ThinkingLevel::High)),
+            remote_subtask_thinking_level(&android_gemma4),
             Some(ThinkingLevel::Low)
         );
         assert_eq!(remote_subtask_thought_budget(&android_gemma4), Some(384));
@@ -1131,7 +1056,7 @@ mod tests {
             10.5,
         );
         assert_eq!(
-            remote_subtask_thinking_level(&android_qwen, Some(ThinkingLevel::Medium)),
+            remote_subtask_thinking_level(&android_qwen),
             Some(ThinkingLevel::Off)
         );
         assert_eq!(remote_subtask_thought_budget(&android_qwen), Some(384));
@@ -1142,15 +1067,7 @@ mod tests {
             65_536,
             45.0,
         );
-        assert_eq!(remote_subtask_thinking_level(&desktop, None), None);
-        assert_eq!(
-            remote_subtask_thinking_level(&desktop, Some(ThinkingLevel::Low)),
-            Some(ThinkingLevel::Low)
-        );
-        assert_eq!(
-            remote_subtask_thinking_level(&desktop, Some(ThinkingLevel::Off)),
-            Some(ThinkingLevel::Off)
-        );
+        assert_eq!(remote_subtask_thinking_level(&desktop), None);
         assert_eq!(remote_subtask_thought_budget(&desktop), None);
     }
 }

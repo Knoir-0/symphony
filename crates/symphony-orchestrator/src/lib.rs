@@ -12,11 +12,11 @@ use symphony_core::domain::{
 };
 
 pub use agent_loop::{
-    run_agent_loop, strip_think_blocks, strip_think_blocks_visible, AgentLlmPort, AgentLoopConfig,
-    AgentLoopContext, AgentLoopEvent, AgentLoopResult, ApprovalWaiterPort, MeshDeviceStatus,
-    MeshStatusReport, SessionContextSkill, SessionContextSnapshot, SessionContextTool,
-    SubagentAttachedFile, SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult,
-    SubagentTaskSpec, SESSION_CONTEXT_TOOL_NAME,
+    run_agent_loop, strip_think_blocks, AgentLlmPort, AgentLoopConfig, AgentLoopContext,
+    AgentLoopEvent, AgentLoopResult, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusReport,
+    SessionContextSkill, SessionContextSnapshot, SessionContextTool, SubagentAttachedFile,
+    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
+    SESSION_CONTEXT_TOOL_NAME,
 };
 pub use engine::{
     ActiveDelegationView, BoxFuture, InferenceMeshPort, LocalWorkspaceExecPort, OrchestratorEngine,
@@ -647,7 +647,6 @@ mod tests {
                     attached_files: Vec::new(),
                     local_context_length: None,
                     single_shot: None,
-                    thinking_level: None,
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
@@ -662,7 +661,6 @@ mod tests {
                     attached_files: Vec::new(),
                     local_context_length: None,
                     single_shot: None,
-                    thinking_level: None,
                 },
             ])
             .await
@@ -821,7 +819,6 @@ mod tests {
                     attached_files: Vec::new(),
                     local_context_length: None,
                     single_shot: None,
-                    thinking_level: None,
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
@@ -836,7 +833,6 @@ mod tests {
                     attached_files: Vec::new(),
                     local_context_length: None,
                     single_shot: None,
-                    thinking_level: None,
                 },
             ])
             .await
@@ -1166,7 +1162,6 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: None,
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -1380,7 +1375,6 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: None,
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -1579,7 +1573,6 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: None,
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -1718,7 +1711,6 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: None,
                 single_shot: None,
-                thinking_level: None,
             })
             .collect();
 
@@ -1916,7 +1908,6 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: None,
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -1944,7 +1935,6 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: None,
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -2156,7 +2146,6 @@ mod tests {
             ],
             local_context_length: Some(65_536),
             single_shot: None,
-            thinking_level: None,
         };
 
         // 1. Concurrent 2-subtask batch: one runs on 8K Android (chunked), sibling spills to 65K macOS (full).
@@ -2388,7 +2377,6 @@ mod tests {
                     attached_files: Vec::new(),
                     local_context_length: Some(65_536),
                     single_shot: None,
-                    thinking_level: None,
                 }],
                 "call-yield-1".into(),
                 Some(prog_tx),
@@ -2402,7 +2390,7 @@ mod tests {
         assert!(
             res.routing_notes
                 .iter()
-                .any(|n| n.contains("Android yielded (ThermalSpike, 185 tok on turn 2)")),
+                .any(|n| n.contains("Android yielded (ThermalSpike, 185 tok on turn 2/6)")),
             "expected routing note with token count & turn, got: {:?}",
             res.routing_notes
         );
@@ -2707,7 +2695,6 @@ mod tests {
                 attached_files,
                 local_context_length: Some(65_536),
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -2884,7 +2871,6 @@ mod tests {
             }],
             local_context_length: Some(65_536),
             single_shot: None,
-            thinking_level: None,
         };
 
         let results = engine
@@ -3211,7 +3197,6 @@ mod tests {
                 }],
                 local_context_length: Some(65_536),
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
@@ -3234,479 +3219,11 @@ mod tests {
                 attached_files: Vec::new(),
                 local_context_length: Some(65_536),
                 single_shot: None,
-                thinking_level: None,
             }])
             .await
             .unwrap();
         assert_eq!(res_write[0].responder_display_name, "macOS");
         assert_eq!(remote_calls.load(Ordering::SeqCst), 0);
         assert_eq!(local_calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn local_only_delegate_subtasks_runs_sequentially_and_propagates_thinking_level() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Mutex;
-        use symphony_core::domain::ThinkingLevel;
-
-        struct LocalSequentialMesh {
-            local_id: NodeId,
-            in_flight: Arc<AtomicUsize>,
-            max_in_flight: Arc<AtomicUsize>,
-            turn_order: Arc<Mutex<Vec<String>>>,
-            seen_thinking: Arc<Mutex<Vec<Option<ThinkingLevel>>>>,
-        }
-
-        impl InferenceMeshPort for LocalSequentialMesh {
-            fn local_node_identity(&self) -> symphony_core::Result<(NodeId, String)> {
-                Ok((self.local_id.clone(), "macOS".into()))
-            }
-
-            fn list_worker_candidates(
-                &self,
-            ) -> BoxFuture<'_, symphony_core::Result<Vec<ElectionCandidate>>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn execute_on_remote_worker(
-                &self,
-                _worker_id: NodeId,
-                _task_id: Uuid,
-                _lease_id: Uuid,
-                _system_prompt: String,
-                _user_prompt: String,
-            ) -> BoxFuture<'_, symphony_core::Result<WorkerSubtaskStep>> {
-                Box::pin(async { unreachable!("no remote workers in local-only test") })
-            }
-
-            fn execute_on_local_conductor(
-                &self,
-                _system_prompt: String,
-                _user_prompt: String,
-            ) -> BoxFuture<'_, symphony_core::Result<WorkerCompletionPayload>> {
-                Box::pin(async { unreachable!("structured tool path expected") })
-            }
-
-            fn execute_on_local_conductor_with_tools_and_thinking(
-                &self,
-                messages: Vec<symphony_inference::AgentChatMessage>,
-                _openai_tools: Vec<serde_json::Value>,
-                thinking_level: Option<ThinkingLevel>,
-            ) -> BoxFuture<'_, symphony_core::Result<WorkerCompletionPayload>> {
-                let local_id = self.local_id.clone();
-                let in_flight = Arc::clone(&self.in_flight);
-                let max_in_flight = Arc::clone(&self.max_in_flight);
-                let turn_order = Arc::clone(&self.turn_order);
-                let seen_thinking = Arc::clone(&self.seen_thinking);
-                Box::pin(async move {
-                    let active = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                    max_in_flight.fetch_max(active, Ordering::SeqCst);
-                    seen_thinking.lock().unwrap().push(thinking_level);
-
-                    let user_text = messages
-                        .get(1)
-                        .and_then(|m| m.content.as_deref())
-                        .unwrap_or("");
-                    let label = if user_text.contains("Alpha") {
-                        "alpha"
-                    } else {
-                        "beta"
-                    };
-                    let is_turn_0 = messages.len() == 2;
-                    turn_order
-                        .lock()
-                        .unwrap()
-                        .push(format!("{label}:t{}", if is_turn_0 { 0 } else { 1 }));
-
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    in_flight.fetch_sub(1, Ordering::SeqCst);
-
-                    let tool_calls = if is_turn_0 {
-                        vec![symphony_inference::ToolCallRequest {
-                            id: format!("call-{label}"),
-                            name: "files".into(),
-                            arguments: serde_json::json!({ "action": "list" }),
-                            thought_signature: None,
-                        }]
-                    } else {
-                        Vec::new()
-                    };
-                    Ok(WorkerCompletionPayload {
-                        content: if is_turn_0 {
-                            String::new()
-                        } else {
-                            format!("Done {label}")
-                        },
-                        tokens_generated: 16,
-                        tok_per_sec: 40.0,
-                        model_id: "qwen4-35b".into(),
-                        responder_node_id: local_id,
-                        responder_display_name: "macOS".into(),
-                        tool_calls,
-                        prompt_tokens: Some(256),
-                        prefill_ms: Some(10),
-                        truncated: false,
-                    })
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = SymphonyStore::open_in_memory().unwrap();
-        let ws = store
-            .register_workspace("ws", dir.path().display().to_string(), "main")
-            .unwrap();
-        let manifest = make_manifest(
-            "node_local_seq",
-            "macOS",
-            35,
-            NodeLifecycleState::IdleEligible,
-            true,
-        );
-        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalWorkspaceExecPort::new(manifest));
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let max_in_flight = Arc::new(AtomicUsize::new(0));
-        let turn_order = Arc::new(Mutex::new(Vec::new()));
-        let seen_thinking = Arc::new(Mutex::new(Vec::new()));
-        let mesh = Arc::new(LocalSequentialMesh {
-            local_id: NodeId::new("node_local_seq").unwrap(),
-            in_flight,
-            max_in_flight: Arc::clone(&max_in_flight),
-            turn_order: Arc::clone(&turn_order),
-            seen_thinking: Arc::clone(&seen_thinking),
-        });
-        let engine = OrchestratorEngine::new(store, mesh, exec_port);
-
-        let mk = |title: &str| SubagentTaskSpec {
-            title: title.into(),
-            system_prompt: "You are a reviewer.".into(),
-            user_prompt: format!("Review {title}"),
-            workspace: Some(ws.clone()),
-            worktree_path: Some(dir.path().display().to_string()),
-            allow_writes: false,
-            owned_target_files: Vec::new(),
-            prefer_remote_workers: false,
-            base_user_prompt: None,
-            attached_files: Vec::new(),
-            local_context_length: Some(65_536),
-            single_shot: None,
-            thinking_level: Some(ThinkingLevel::Low),
-        };
-
-        let results = engine
-            .delegate_subtasks(vec![mk("Alpha"), mk("Beta")])
-            .await
-            .unwrap();
-        assert_eq!(results.len(), 2);
-        assert_eq!(
-            max_in_flight.load(Ordering::SeqCst),
-            1,
-            "local-only delegation must run 1 subtask at a time to preserve KV cache"
-        );
-        assert_eq!(
-            *turn_order.lock().unwrap(),
-            vec!["alpha:t0", "alpha:t1", "beta:t0", "beta:t1"],
-            "subtask 1 must finish all turns before subtask 2 starts on single-slot local server"
-        );
-        assert_eq!(
-            *seen_thinking.lock().unwrap(),
-            vec![
-                Some(ThinkingLevel::Low),
-                Some(ThinkingLevel::Low),
-                Some(ThinkingLevel::Low),
-                Some(ThinkingLevel::Low),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn subagent_runs_past_six_turns_and_enforces_duplicate_error_context_and_backstop_guards()
-    {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Mutex;
-
-        enum GuardMode {
-            /// 8 distinct file reads then final response (9 turns total, past former cap of 6).
-            EightReadsThenDone,
-            /// Repeats the exact same file read forever -> duplicate breaker wraps up cleanly.
-            DuplicateLoop,
-            /// Calls missing files with distinct paths forever -> consecutive error breaker wraps up.
-            DistinctErrors,
-            /// Reports prompt_tokens exceeding 75% of 8K ctx on turn 1 -> context wrap-up fires.
-            ContextCeiling,
-            /// Emits distinct valid reads forever -> 24-turn safety backstop wraps up cleanly.
-            SlowWanderer,
-        }
-
-        struct GuardSubagentMesh {
-            local_id: NodeId,
-            mode: GuardMode,
-            turns: Arc<AtomicUsize>,
-            last_tools_empty: Arc<Mutex<Vec<bool>>>,
-            last_user_notices: Arc<Mutex<Vec<String>>>,
-        }
-
-        impl InferenceMeshPort for GuardSubagentMesh {
-            fn local_node_identity(&self) -> symphony_core::Result<(NodeId, String)> {
-                Ok((self.local_id.clone(), "macOS".into()))
-            }
-
-            fn list_worker_candidates(
-                &self,
-            ) -> BoxFuture<'_, symphony_core::Result<Vec<ElectionCandidate>>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn execute_on_remote_worker(
-                &self,
-                _worker_id: NodeId,
-                _task_id: Uuid,
-                _lease_id: Uuid,
-                _system_prompt: String,
-                _user_prompt: String,
-            ) -> BoxFuture<'_, symphony_core::Result<WorkerSubtaskStep>> {
-                Box::pin(async { unreachable!("local only") })
-            }
-
-            fn execute_on_local_conductor(
-                &self,
-                _system_prompt: String,
-                _user_prompt: String,
-            ) -> BoxFuture<'_, symphony_core::Result<WorkerCompletionPayload>> {
-                Box::pin(async { unreachable!("structured tool path") })
-            }
-
-            fn execute_on_local_conductor_with_tools(
-                &self,
-                messages: Vec<symphony_inference::AgentChatMessage>,
-                openai_tools: Vec<serde_json::Value>,
-            ) -> BoxFuture<'_, symphony_core::Result<WorkerCompletionPayload>> {
-                let turn_idx = self.turns.fetch_add(1, Ordering::SeqCst);
-                let tools_empty = openai_tools.is_empty();
-                self.last_tools_empty.lock().unwrap().push(tools_empty);
-                if let Some(last_msg) = messages.last() {
-                    if last_msg.role == "user" {
-                        if let Some(c) = last_msg.content.as_deref() {
-                            if c.starts_with("[System Notice]") {
-                                self.last_user_notices.lock().unwrap().push(c.to_string());
-                            }
-                        }
-                    }
-                }
-                let local_id = self.local_id.clone();
-                let (tool_calls, prompt_tokens, content) = if tools_empty {
-                    (
-                        Vec::new(),
-                        Some(512),
-                        format!("Wrapped up on turn {}", turn_idx + 1),
-                    )
-                } else {
-                    match self.mode {
-                        GuardMode::EightReadsThenDone => {
-                            if turn_idx < 8 {
-                                let start = turn_idx + 1;
-                                (
-                                    vec![symphony_inference::ToolCallRequest {
-                                        id: format!("c-{turn_idx}"),
-                                        name: "file".into(),
-                                        arguments: serde_json::json!({
-                                            "action": "read",
-                                            "path": "big.js",
-                                            "start_line": start,
-                                            "end_line": start
-                                        }),
-                                        thought_signature: None,
-                                    }],
-                                    Some(512),
-                                    String::new(),
-                                )
-                            } else {
-                                (Vec::new(), Some(512), "Completed 8-turn scan.".into())
-                            }
-                        }
-                        GuardMode::DuplicateLoop => (
-                            vec![symphony_inference::ToolCallRequest {
-                                id: format!("dup-{turn_idx}"),
-                                name: "file".into(),
-                                arguments: serde_json::json!({
-                                    "action": "read",
-                                    "path": "big.js",
-                                    "start_line": 1,
-                                    "end_line": 1
-                                }),
-                                thought_signature: None,
-                            }],
-                            Some(512),
-                            String::new(),
-                        ),
-                        GuardMode::DistinctErrors => (
-                            vec![symphony_inference::ToolCallRequest {
-                                id: format!("err-{turn_idx}"),
-                                name: "file".into(),
-                                arguments: serde_json::json!({
-                                    "action": "read",
-                                    "path": format!("missing_{turn_idx}.js")
-                                }),
-                                thought_signature: None,
-                            }],
-                            Some(512),
-                            String::new(),
-                        ),
-                        GuardMode::ContextCeiling => (
-                            vec![symphony_inference::ToolCallRequest {
-                                id: format!("ctx-{turn_idx}"),
-                                name: "file".into(),
-                                arguments: serde_json::json!({
-                                    "action": "read",
-                                    "path": "big.js",
-                                    "start_line": turn_idx + 1,
-                                    "end_line": turn_idx + 1
-                                }),
-                                thought_signature: None,
-                            }],
-                            Some(6_500),
-                            String::new(),
-                        ),
-                        GuardMode::SlowWanderer => (
-                            vec![symphony_inference::ToolCallRequest {
-                                id: format!("wander-{turn_idx}"),
-                                name: "file".into(),
-                                arguments: serde_json::json!({
-                                    "action": "read",
-                                    "path": "big.js",
-                                    "start_line": turn_idx + 1,
-                                    "end_line": turn_idx + 1
-                                }),
-                                thought_signature: None,
-                            }],
-                            Some(512),
-                            String::new(),
-                        ),
-                    }
-                };
-
-                Box::pin(async move {
-                    Ok(WorkerCompletionPayload {
-                        content,
-                        tokens_generated: 16,
-                        tok_per_sec: 45.0,
-                        model_id: "qwen4-35b".into(),
-                        responder_node_id: local_id,
-                        responder_display_name: "macOS".into(),
-                        tool_calls,
-                        prompt_tokens,
-                        prefill_ms: Some(10),
-                        truncated: false,
-                    })
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let lines = (1..=40)
-            .map(|i| format!("const line_{i} = {i};"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        std::fs::write(dir.path().join("big.js"), lines).unwrap();
-        let store = SymphonyStore::open_in_memory().unwrap();
-        let ws = store
-            .register_workspace("ws", dir.path().display().to_string(), "main")
-            .unwrap();
-        let manifest = make_manifest(
-            "node_guard_test",
-            "macOS",
-            35,
-            NodeLifecycleState::IdleEligible,
-            true,
-        );
-        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalWorkspaceExecPort::new(manifest));
-
-        let run_case = |mode: GuardMode, local_ctx: u32| {
-            let store = store.clone();
-            let ws = ws.clone();
-            let exec_port = Arc::clone(&exec_port);
-            let wt = dir.path().display().to_string();
-            async move {
-                let turns = Arc::new(AtomicUsize::new(0));
-                let last_tools_empty = Arc::new(Mutex::new(Vec::new()));
-                let last_user_notices = Arc::new(Mutex::new(Vec::new()));
-                let mesh = Arc::new(GuardSubagentMesh {
-                    local_id: NodeId::new("node_guard_test").unwrap(),
-                    mode,
-                    turns: Arc::clone(&turns),
-                    last_tools_empty: Arc::clone(&last_tools_empty),
-                    last_user_notices: Arc::clone(&last_user_notices),
-                });
-                let engine = OrchestratorEngine::new(store, mesh, exec_port);
-                let res = engine
-                    .delegate_subtasks(vec![SubagentTaskSpec {
-                        title: "Guard case".into(),
-                        system_prompt: "You are a reviewer.".into(),
-                        user_prompt: "Inspect big.js.".into(),
-                        workspace: Some(ws),
-                        worktree_path: Some(wt),
-                        allow_writes: false,
-                        owned_target_files: Vec::new(),
-                        prefer_remote_workers: false,
-                        base_user_prompt: None,
-                        attached_files: Vec::new(),
-                        local_context_length: Some(local_ctx),
-                        single_shot: None,
-                        thinking_level: None,
-                    }])
-                    .await
-                    .unwrap();
-                let tools_empty = last_tools_empty.lock().unwrap().clone();
-                let notices = last_user_notices.lock().unwrap().clone();
-                (
-                    res[0].clone(),
-                    turns.load(Ordering::SeqCst),
-                    tools_empty,
-                    notices,
-                )
-            }
-        };
-
-        // 1. Runs cleanly past former 6-turn limit (8 reads + final answer = 9 turns).
-        let (res, turns, tools_empty, notices) =
-            run_case(GuardMode::EightReadsThenDone, 65_536).await;
-        assert_eq!(turns, 9);
-        assert_eq!(res.content, "Completed 8-turn scan.");
-        assert!(notices.is_empty());
-        assert!(tools_empty.iter().all(|&empty| !empty));
-
-        // 2. Duplicate breaker: turn 1 (first seen) + turns 2,3,4 (3 consecutive duplicates) + turn 5 wrap-up.
-        let (res, turns, tools_empty, notices) = run_case(GuardMode::DuplicateLoop, 65_536).await;
-        assert_eq!(turns, 5);
-        assert_eq!(res.content, "Wrapped up on turn 5");
-        assert_eq!(tools_empty.last(), Some(&true));
-        assert!(notices
-            .iter()
-            .any(|n| n.contains("repeated identical tool calls")));
-
-        // 3. Consecutive error breaker: turns 1,2,3 error + turn 4 wrap-up.
-        let (res, turns, tools_empty, notices) = run_case(GuardMode::DistinctErrors, 65_536).await;
-        assert_eq!(turns, 4);
-        assert_eq!(res.content, "Wrapped up on turn 4");
-        assert_eq!(tools_empty.last(), Some(&true));
-        assert!(notices
-            .iter()
-            .any(|n| n.contains("Tool calls failed across consecutive turns")));
-
-        // 4. Context budget wrap-up on 8K context (75% ceiling = 6,144; turn 1 reports 6,500 -> turn 2 wrap-up).
-        let (res, turns, tools_empty, notices) = run_case(GuardMode::ContextCeiling, 8_192).await;
-        assert_eq!(turns, 2);
-        assert_eq!(res.content, "Wrapped up on turn 2");
-        assert_eq!(tools_empty.last(), Some(&true));
-        assert!(notices.iter().any(|n| n.contains("Context budget reached")));
-
-        // 5. High backstop ceiling of 24: 23 unique read turns + 1 tool-free wrap-up turn = 24 total turns.
-        let (res, turns, tools_empty, notices) = run_case(GuardMode::SlowWanderer, 65_536).await;
-        assert_eq!(turns, 24);
-        assert_eq!(res.content, "Wrapped up on turn 24");
-        assert_eq!(tools_empty.last(), Some(&true));
-        assert!(notices
-            .iter()
-            .any(|n| n.contains("safety turn ceiling reached")));
     }
 }

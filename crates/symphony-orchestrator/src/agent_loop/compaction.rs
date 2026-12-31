@@ -861,7 +861,6 @@ mod tests {
             max_turns: Some(8),
             context_length: Some(10_000),
             model_tier: None,
-            thinking_level: None,
             read_only: false,
             goal_id: Uuid::new_v4(),
             task_id: None,

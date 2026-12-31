@@ -240,7 +240,6 @@ where
                 config.worktree_path.clone(),
                 strip_background_arg(&call.arguments),
                 config.context_length,
-                config.thinking_level,
                 config.read_only,
                 false,
                 call.id.clone(),
@@ -2215,7 +2214,6 @@ pub(super) async fn execute_delegate_subtasks(
     worktree_path: String,
     clean_args: Value,
     parent_context_length: Option<u32>,
-    parent_thinking_level: Option<symphony_core::domain::ThinkingLevel>,
     session_read_only: bool,
     prefer_remote_workers: bool,
     call_id: String,
@@ -2387,13 +2385,13 @@ pub(super) async fn execute_delegate_subtasks(
         // across chunks in a batch.
         let sys_prompt = if allow_writes {
             format!(
-                "You are a Symphony write-enabled subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                "You are a Symphony write-enabled subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
             )
         } else {
             format!(
-                "You are a Symphony read-only subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
+                "You are a Symphony read-only subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 workspace.name
             )
         };
@@ -2411,7 +2409,6 @@ pub(super) async fn execute_delegate_subtasks(
             attached_files,
             local_context_length: parent_context_length,
             single_shot,
-            thinking_level: parent_thinking_level,
         });
     }
 

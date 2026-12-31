@@ -559,7 +559,6 @@ pub(super) fn build_backgroundable_tool_future(
         let workspace = config.workspace.clone();
         let worktree_path = config.worktree_path.clone();
         let parent_context_length = config.context_length;
-        let parent_thinking_level = config.thinking_level;
         let session_read_only = config.read_only;
         let call_id = call.id.clone();
         return Some(Box::pin(execute_delegate_subtasks(
@@ -569,7 +568,6 @@ pub(super) fn build_backgroundable_tool_future(
             worktree_path,
             clean_args,
             parent_context_length,
-            parent_thinking_level,
             session_read_only,
             explicit_bg,
             call_id,

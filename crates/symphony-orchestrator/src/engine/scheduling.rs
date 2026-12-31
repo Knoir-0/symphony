@@ -18,18 +18,10 @@ use crate::{rank_workers_for_subtask_with_load, ElectionCandidate};
 use super::{
     delegation::summarize_subagent_tool_args, flatten_agent_messages, OrchestratorEngine,
     SubagentProgressCtx, WorkerCompletionPayload, WorkerSlotGuard, WorkerSubtaskStep,
-    WorkspaceExecPort, MAX_SUBAGENT_TOOL_CALLS_PER_TURN, MAX_WORKER_HANDOFFS_PER_TASK,
-    SUBAGENT_FALLBACK_PROMPT_TOKEN_CEILING, SUBAGENT_MAX_BACKSTOP_TURNS,
-    SUBAGENT_MAX_CONSECUTIVE_DUPLICATE_TURNS, SUBAGENT_MAX_CONSECUTIVE_ERROR_TURNS,
-    SUBAGENT_READ_ONLY_TOOLS, SUBAGENT_SCOPED_WRITE_TOOLS, SUBAGENT_TOOL_RESULT_MAX_CHARS,
+    WorkspaceExecPort, MAX_SUBAGENT_TOOL_CALLS_PER_TURN, MAX_SUBAGENT_TOOL_TURNS,
+    MAX_WORKER_HANDOFFS_PER_TASK, SUBAGENT_READ_ONLY_TOOLS, SUBAGENT_SCOPED_WRITE_TOOLS,
+    SUBAGENT_TOOL_RESULT_MAX_CHARS,
 };
-
-fn format_turn_label(turn_num: usize, max_turns: Option<usize>) -> String {
-    match max_turns {
-        Some(limit) => format!("turn {turn_num}/{limit}"),
-        None => format!("turn {turn_num}"),
-    }
-}
 
 pub(super) struct AdHocSubtaskOutcome {
     pub(super) payload: WorkerCompletionPayload,
@@ -444,7 +436,6 @@ impl OrchestratorEngine {
             system_prompt,
             user_prompt,
             false,
-            None,
         )
         .await
     }
@@ -456,7 +447,6 @@ impl OrchestratorEngine {
         system_prompt: String,
         user_prompt: String,
         prefer_remote_workers: bool,
-        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
     ) -> Result<WorkerCompletionPayload> {
         let (local_conductor_id, _local_conductor_name) = self.mesh_port.local_node_identity()?;
         let mut excluded: Vec<NodeId> = Vec::new();
@@ -518,13 +508,12 @@ impl OrchestratorEngine {
                 let lease_id = Uuid::new_v4();
                 let step_res = self
                     .mesh_port
-                    .execute_on_remote_worker_with_thinking(
+                    .execute_on_remote_worker(
                         worker_id.clone(),
                         task_id,
                         lease_id,
                         system_prompt.clone(),
                         user_prompt.clone(),
-                        thinking_level,
                     )
                     .await;
 
@@ -564,11 +553,7 @@ impl OrchestratorEngine {
 
             match self
                 .mesh_port
-                .execute_on_local_conductor_with_thinking(
-                    system_prompt.clone(),
-                    user_prompt.clone(),
-                    thinking_level,
-                )
+                .execute_on_local_conductor(system_prompt.clone(), user_prompt.clone())
                 .await
             {
                 Ok(done) => return Ok(done),
@@ -607,7 +592,7 @@ impl OrchestratorEngine {
         }
 
         self.mesh_port
-            .execute_on_local_conductor_with_thinking(system_prompt, user_prompt, thinking_level)
+            .execute_on_local_conductor(system_prompt, user_prompt)
             .await
     }
 
@@ -623,7 +608,7 @@ impl OrchestratorEngine {
         owned_target_file_count: usize,
         title: &str,
         turn_index: usize,
-        max_turns: Option<usize>,
+        max_turns: usize,
         prior_tokens: u32,
         messages: &mut [AgentChatMessage],
         openai_tools: Vec<serde_json::Value>,
@@ -632,7 +617,6 @@ impl OrchestratorEngine {
         allow_failover: bool,
         prefer_remote_workers: bool,
         single_shot: Option<bool>,
-        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         progress: Option<&SubagentProgressCtx>,
         routing_notes: &mut Vec<String>,
         turn_history: &mut Vec<String>,
@@ -828,38 +812,35 @@ impl OrchestratorEngine {
                     let lease_id = Uuid::new_v4();
                     let step_res = if use_structured && !omit_tools_single_shot {
                         self.mesh_port
-                            .execute_on_remote_worker_with_tools_streaming_with_thinking(
+                            .execute_on_remote_worker_with_tools_streaming(
                                 worker_id.clone(),
                                 task_id,
                                 lease_id,
                                 dispatch_msgs,
                                 dispatch_tools,
                                 token_progress_cb,
-                                thinking_level,
                             )
                             .await
                     } else if omit_tools_single_shot {
                         self.mesh_port
-                            .execute_on_remote_worker_with_tools_streaming_with_thinking(
+                            .execute_on_remote_worker_with_tools_streaming(
                                 worker_id.clone(),
                                 task_id,
                                 lease_id,
                                 dispatch_msgs,
                                 Vec::new(),
                                 token_progress_cb,
-                                thinking_level,
                             )
                             .await
                     } else {
                         let (flat_sys, flat_user) = flatten_agent_messages(&dispatch_msgs);
                         self.mesh_port
-                            .execute_on_remote_worker_with_thinking(
+                            .execute_on_remote_worker(
                                 worker_id.clone(),
                                 task_id,
                                 lease_id,
                                 flat_sys,
                                 flat_user,
-                                thinking_level,
                             )
                             .await
                     };
@@ -923,14 +904,13 @@ impl OrchestratorEngine {
                                 allow_failover,
                                 "ad-hoc tool subagent yielded"
                             );
-                            let turn_label = format_turn_label(turn_num, max_turns);
                             let reason_detail = if ev.generated_tokens > 0 {
                                 format!(
-                                    "{:?}, {} tok on {turn_label}",
+                                    "{:?}, {} tok on turn {turn_num}/{max_turns}",
                                     ev.reason, ev.generated_tokens
                                 )
                             } else {
-                                format!("{:?} on {turn_label}", ev.reason)
+                                format!("{:?} on turn {turn_num}/{max_turns}", ev.reason)
                             };
                             let note = format!("{worker_name} yielded ({reason_detail})");
                             if !routing_notes.contains(&note) {
@@ -946,11 +926,11 @@ impl OrchestratorEngine {
                                 .and_then(|s| clean_yield_partial_excerpt(s, 1_200))
                             {
                                 *yielded_partial_output = Some(format!(
-                                    "{worker_name} ({turn_label}, {:?}, {} tok): {excerpt}",
+                                    "{worker_name} (turn {turn_num}/{max_turns}, {:?}, {} tok): {excerpt}",
                                     ev.reason, ev.generated_tokens
                                 ));
                                 yield_handoff_checkpoint = Some(format!(
-                                    "[Handoff Context: Prior worker '{worker_name}' yielded ({:?}) after {} tok on {turn_label}. Partial draft before yield (verify and complete rather than restarting blind):\n{excerpt}]",
+                                    "[Handoff Context: Prior worker '{worker_name}' yielded ({:?}) after {} tok on turn {turn_num}/{max_turns}. Partial draft before yield (verify and complete rather than restarting blind):\n{excerpt}]",
                                     ev.reason, ev.generated_tokens
                                 ));
                             }
@@ -1020,16 +1000,15 @@ impl OrchestratorEngine {
             }
             let local_res = if use_structured {
                 self.mesh_port
-                    .execute_on_local_conductor_with_tools_and_thinking(
+                    .execute_on_local_conductor_with_tools(
                         local_dispatch_msgs,
                         openai_tools.clone(),
-                        thinking_level,
                     )
                     .await
             } else {
                 let (flat_sys, flat_user) = flatten_agent_messages(&local_dispatch_msgs);
                 self.mesh_port
-                    .execute_on_local_conductor_with_thinking(flat_sys, flat_user, thinking_level)
+                    .execute_on_local_conductor(flat_sys, flat_user)
                     .await
             };
 
@@ -1114,16 +1093,12 @@ impl OrchestratorEngine {
         }
         let final_res = if use_structured {
             self.mesh_port
-                .execute_on_local_conductor_with_tools_and_thinking(
-                    final_dispatch_msgs,
-                    openai_tools,
-                    thinking_level,
-                )
+                .execute_on_local_conductor_with_tools(final_dispatch_msgs, openai_tools)
                 .await
         } else {
             let (flat_sys, flat_user) = flatten_agent_messages(&final_dispatch_msgs);
             self.mesh_port
-                .execute_on_local_conductor_with_thinking(flat_sys, flat_user, thinking_level)
+                .execute_on_local_conductor(flat_sys, flat_user)
                 .await
         };
         if final_res.is_ok() {
@@ -1159,7 +1134,6 @@ impl OrchestratorEngine {
         owned_target_files: Vec<String>,
         prefer_remote_workers: bool,
         single_shot: Option<bool>,
-        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         progress: Option<&SubagentProgressCtx>,
     ) -> Result<AdHocSubtaskOutcome> {
         let task_id = Uuid::new_v4();
@@ -1215,21 +1189,13 @@ impl OrchestratorEngine {
         let mut yielded_partial_output: Option<String> = None;
 
         let max_turns = if single_shot == Some(true) && !writes_enabled {
-            Some(1)
+            1
         } else {
-            None
+            MAX_SUBAGENT_TOOL_TURNS
         };
-        let mut turn: usize = 0;
-        let mut wrap_up_pending = false;
-        let mut recent_call_signatures: HashSet<String> = HashSet::new();
-        let mut consecutive_duplicate_turns: usize = 0;
-        let mut consecutive_error_turns: usize = 0;
-
-        loop {
+        for turn in 0..max_turns {
             let turn_num = turn + 1;
-            let is_final_turn = wrap_up_pending
-                || max_turns == Some(turn_num)
-                || turn_num >= SUBAGENT_MAX_BACKSTOP_TURNS;
+            let is_final_turn = turn_num >= max_turns;
             let turn_tools = if is_final_turn || (single_shot == Some(true) && !writes_enabled) {
                 Vec::new()
             } else {
@@ -1260,7 +1226,6 @@ impl OrchestratorEngine {
                     allow_failover,
                     prefer_remote_workers,
                     single_shot,
-                    thinking_level,
                     progress,
                     &mut routing_notes,
                     &mut turn_history,
@@ -1360,8 +1325,7 @@ impl OrchestratorEngine {
                         .find(|c| c.manifest.node_id == completion.responder_node_id)
                         .map(|c| c.manifest.compute.context_length)
                 })
-                .filter(|&c| c > 0)
-                .or(local_context_length.filter(|&c| c > 0));
+                .filter(|&c| c > 0);
             let base_per_call_cap = match worker_ctx {
                 Some(ctx) if ctx <= 8_192 => 4_000,
                 Some(ctx) if ctx <= 16_384 => 8_000,
@@ -1382,11 +1346,6 @@ impl OrchestratorEngine {
             };
 
             let mut turn_tool_summaries: Vec<String> = Vec::with_capacity(capped_calls.len());
-            let mut all_duplicates = true;
-            let mut all_errored = true;
-            let mut any_mutated = false;
-            let mut added_tool_chars: usize = 0;
-
             for call in &capped_calls {
                 if let Some(p) = progress {
                     let detail = summarize_subagent_tool_args(&call.name, &call.arguments);
@@ -1396,20 +1355,13 @@ impl OrchestratorEngine {
                         &call.name,
                         detail,
                         turn_num,
-                        max_turns,
+                        MAX_SUBAGENT_TOOL_TURNS,
                         Some(total_tokens),
                     );
                 }
 
                 let (canon_name, canon_args) =
                     symphony_skills::normalize_legacy_tool_call(&call.name, &call.arguments);
-                let sig = format!(
-                    "{canon_name}:{}",
-                    serde_json::to_string(&canon_args).unwrap_or_default()
-                );
-                if !recent_call_signatures.contains(&sig) {
-                    all_duplicates = false;
-                }
                 let is_file_read = canon_name == "file"
                     && canon_args.get("action").and_then(|v| v.as_str()) == Some("read");
                 let is_file_write = canon_name == "file"
@@ -1495,7 +1447,6 @@ impl OrchestratorEngine {
                                 .await
                             {
                                 Ok(out) if out.success => {
-                                    any_mutated = true;
                                     if out.modified_files.is_empty() {
                                         if !mutated_files.contains(&norm_path) {
                                             mutated_files.push(norm_path);
@@ -1537,12 +1488,6 @@ impl OrchestratorEngine {
                         if writes_enabled { "coder" } else { "read-only" }
                     )
                 };
-
-                if !tool_errored {
-                    all_errored = false;
-                }
-                recent_call_signatures.insert(sig);
-                added_tool_chars = added_tool_chars.saturating_add(tool_output.len());
 
                 let call_trace = if is_file_read && !tool_errored {
                     let path_arg = canon_args
@@ -1587,57 +1532,32 @@ impl OrchestratorEngine {
                 turn_tool_summaries.join(", "),
             ));
 
-            if any_mutated {
-                recent_call_signatures.clear();
-                consecutive_duplicate_turns = 0;
-            } else if all_duplicates {
-                consecutive_duplicate_turns += 1;
-            } else {
-                consecutive_duplicate_turns = 0;
-            }
-            if all_errored {
-                consecutive_error_turns += 1;
-            } else {
-                consecutive_error_turns = 0;
-            }
-
-            let wrap_up_ceiling = worker_ctx
-                .map(worker_prompt_token_ceiling)
-                .unwrap_or(SUBAGENT_FALLBACK_PROMPT_TOKEN_CEILING);
-            let estimated_tokens = estimate_messages_tokens(&messages, &openai_tools);
-            let reported_plus_new = completion
-                .prompt_tokens
-                .map(|pt| {
-                    (pt as usize)
-                        .saturating_add(completion.tokens_generated as usize)
-                        .saturating_add(added_tool_chars / 3)
-                })
-                .unwrap_or(0);
-            let used_tokens = estimated_tokens.max(reported_plus_new);
-
-            let wrap_up_reason = if completion.truncated {
-                Some("The previous model response hit its token limit.")
-            } else if consecutive_duplicate_turns >= SUBAGENT_MAX_CONSECUTIVE_DUPLICATE_TURNS {
-                Some("Detected repeated identical tool calls across consecutive turns.")
-            } else if consecutive_error_turns >= SUBAGENT_MAX_CONSECUTIVE_ERROR_TURNS {
-                Some("Tool calls failed across consecutive turns.")
-            } else if used_tokens >= wrap_up_ceiling {
-                Some("Context budget reached for this subagent.")
-            } else if turn_num + 1 >= SUBAGENT_MAX_BACKSTOP_TURNS {
-                Some("Subagent safety turn ceiling reached.")
-            } else {
-                None
-            };
-
-            if let Some(reason) = wrap_up_reason {
-                wrap_up_pending = true;
-                messages.push(AgentChatMessage::user(format!(
-                    "[System Notice] {reason} Tools are now disabled for this final turn. Provide your concise final answer now summarizing everything you inspected and modified."
-                )));
+            if turn + 2 >= MAX_SUBAGENT_TOOL_TURNS {
+                messages.push(AgentChatMessage::user(
+                    "Tool budget reached. Provide your concise final answer now summarizing everything you inspected and modified.",
+                ));
             }
 
             last_payload = Some(completion);
-            turn += 1;
         }
+
+        if let Ok(mut aff) = self.task_worker_affinity.write() {
+            aff.remove(&task_id);
+        }
+
+        last_payload
+            .map(|payload| AdHocSubtaskOutcome {
+                payload,
+                modified_files: mutated_files,
+                routing_notes,
+                turn_history,
+                attachment_summary,
+                yielded_partial_output,
+            })
+            .ok_or_else(|| {
+                SymphonyError::Orchestration(format!(
+                    "delegated subagent '{title}' completed without producing a response"
+                ))
+            })
     }
 }
