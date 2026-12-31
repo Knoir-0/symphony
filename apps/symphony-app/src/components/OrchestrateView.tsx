@@ -1744,6 +1744,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   const mobileStatusSubtitle = (() => {
     const parts: string[] = [];
+    const runningSa = subagents.filter((s) => s.status === "running").length;
+    const pausedSa = subagents.filter(
+      (s) => s.status === "paused_approval",
+    ).length;
+    if (runningSa > 0 && pausedSa > 0) {
+      parts.push(`${runningSa} running · ${pausedSa} paused`);
+    } else if (pausedSa > 0) {
+      parts.push(`${pausedSa} awaiting approval`);
+    } else if (runningSa > 0) {
+      parts.push(`${runningSa} subagent${runningSa > 1 ? "s" : ""}`);
+    }
     if (isServingRemoteCompute) parts.push("Serving compute");
     if (activeProject) parts.push(activeProject.name);
     if (activeTps != null) {
@@ -2544,12 +2555,44 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             </div>
                           );
                         })}
-                        {!isGenerating && isLastEntry && subagents.length > 0 && (
-                          <SubagentActivityCard
-                            subagents={subagents}
-                            onCancel={onCancelSubagent}
-                          />
-                        )}
+                        {(() => {
+                          if (subagents.length === 0) return null;
+                          // Scope persisted subagents to the assistant turn whose time window
+                          // covers `sa.created_at` so multi-turn threads display each turn's
+                          // subagents inline where they were spawned.
+                          const prevUser = timeline
+                            .slice(0, entryIdx)
+                            .reverse()
+                            .find((e) => e.kind === "user");
+                          const nextUser = timeline
+                            .slice(entryIdx + 1)
+                            .find((e) => e.kind === "user");
+                          const startMs = prevUser
+                            ? Date.parse(prevUser.message.created_at)
+                            : Number.NEGATIVE_INFINITY;
+                          const endMs = nextUser
+                            ? Date.parse(nextUser.message.created_at)
+                            : Number.POSITIVE_INFINITY;
+                          const turnSubagents = subagents.filter((sa) => {
+                            if (
+                              isGenerating &&
+                              (sa.status === "running" ||
+                                sa.status === "paused_approval")
+                            ) {
+                              return false;
+                            }
+                            const t = Date.parse(sa.created_at);
+                            if (Number.isNaN(t)) return isLastEntry;
+                            return t >= startMs && t < endMs;
+                          });
+                          if (turnSubagents.length === 0) return null;
+                          return (
+                            <SubagentActivityCard
+                              subagents={turnSubagents}
+                              onCancel={onCancelSubagent}
+                            />
+                          );
+                        })()}
                         {(() => {
                           if (!activeGoalId || goalCheckpoints.length === 0) {
                             return null;
@@ -2686,12 +2729,31 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           )}
                         </>
                       )}
-                      {subagents.length > 0 && (
-                        <SubagentActivityCard
-                          subagents={subagents}
-                          onCancel={onCancelSubagent}
-                        />
-                      )}
+                      {(() => {
+                        const lastUser = [...timeline]
+                          .reverse()
+                          .find((e) => e.kind === "user");
+                        const turnStartMs = lastUser
+                          ? Date.parse(lastUser.message.created_at)
+                          : Number.NEGATIVE_INFINITY;
+                        const activeTurnSubagents = subagents.filter((sa) => {
+                          if (
+                            sa.status === "running" ||
+                            sa.status === "paused_approval"
+                          ) {
+                            return true;
+                          }
+                          const t = Date.parse(sa.created_at);
+                          return !Number.isNaN(t) && t >= turnStartMs;
+                        });
+                        if (activeTurnSubagents.length === 0) return null;
+                        return (
+                          <SubagentActivityCard
+                            subagents={activeTurnSubagents}
+                            onCancel={onCancelSubagent}
+                          />
+                        );
+                      })()}
                     </div>
                   )}
                 </div>

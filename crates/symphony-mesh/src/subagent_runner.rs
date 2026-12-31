@@ -479,6 +479,7 @@ impl SubagentRunnerPort for MeshSubagentRunner {
         };
 
         let mesh = self.mesh.clone();
+        let parent_route = self.parent_route.clone();
         let workspace = self.workspace.clone();
         let exec_port = Arc::clone(&self.exec_port);
         let tool_registry = self.tool_registry.clone();
@@ -601,47 +602,16 @@ impl SubagentRunnerPort for MeshSubagentRunner {
             let trace_state: Arc<Mutex<Vec<SubagentToolStep>>> = Arc::new(Mutex::new(Vec::new()));
             let modified_state: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
-            let sa_id_ev = req.subagent_id.clone();
-            let store_ev = store.clone();
-            let mesh_ev = mesh.clone();
-            let sse_tx_ev = sse_tx.clone();
-            let trace_ev = Arc::clone(&trace_state);
-            let mod_ev = Arc::clone(&modified_state);
-            let on_event_ev = Arc::clone(&on_event);
-            let parent_goal_id = req.parent_goal_id;
-
-            // Acquire the single-slot execution gate (if targeting a single-slot local/LAN node)
-            // and hold the permit across the entire subagent run to prevent KV cache thrashing.
-            let slot_permit = coordinator
-                .acquire_execution_slot(
-                    shares_parent_single_slot,
-                    target_slot_key.as_deref(),
-                    &cancel_token,
-                )
-                .await;
-
-            let loop_res = match slot_permit {
-                None => Err(symphony_core::SymphonyError::Inference(
-                    "Subagent cancelled while waiting for execution slot.".into(),
-                )),
-                Some(_slot_permit) => run_agent_loop(
-                    &child_cfg,
-                    &sys_prompt,
-                    &req.task,
-                    Vec::new(),
-                    AgentLoopContext {
-                        store: &store,
-                        exec_port: &exec_port,
-                        llm_port: &llm_port,
-                        tool_registry: &tool_registry,
-                        skill_catalog: &skill_catalog,
-                        mcp_manager: Some(&mcp_manager),
-                        mesh_status_port: Some(mesh_status_port),
-                        approval_waiter: Some(approval_waiter),
-                        subagent_runner: None,
-                        cancel_token: Some(cancel_token.clone()),
-                    },
-                    move |ev| match ev {
+            let make_child_event_handler = || {
+                let sa_id_ev = req.subagent_id.clone();
+                let store_ev = store.clone();
+                let mesh_ev = mesh.clone();
+                let sse_tx_ev = sse_tx.clone();
+                let trace_ev = Arc::clone(&trace_state);
+                let mod_ev = Arc::clone(&modified_state);
+                let on_event_ev = Arc::clone(&on_event);
+                let parent_goal_id = req.parent_goal_id;
+                move |ev: AgentLoopEvent| match ev {
                     AgentLoopEvent::ToolStart {
                         turn,
                         tool_name,
@@ -775,10 +745,110 @@ impl SubagentRunnerPort for MeshSubagentRunner {
                         });
                     }
                     _ => {}
-                },
-            )
-            .await,
+                }
             };
+
+            // Acquire the single-slot execution gate (if targeting a single-slot local/LAN node)
+            // and hold the permit across the entire subagent run to prevent KV cache thrashing.
+            let slot_permit = coordinator
+                .acquire_execution_slot(
+                    shares_parent_single_slot,
+                    target_slot_key.as_deref(),
+                    &cancel_token,
+                )
+                .await;
+
+            let mut loop_res = match slot_permit {
+                None => Err(symphony_core::SymphonyError::Inference(
+                    "Subagent cancelled while waiting for execution slot.".into(),
+                )),
+                Some(_slot_permit) => {
+                    run_agent_loop(
+                        &child_cfg,
+                        &sys_prompt,
+                        &req.task,
+                        Vec::new(),
+                        AgentLoopContext {
+                            store: &store,
+                            exec_port: &exec_port,
+                            llm_port: &llm_port,
+                            tool_registry: &tool_registry,
+                            skill_catalog: &skill_catalog,
+                            mcp_manager: Some(&mcp_manager),
+                            mesh_status_port: Some(Arc::clone(&mesh_status_port)),
+                            approval_waiter: Some(Arc::clone(&approval_waiter)),
+                            subagent_runner: None,
+                            cancel_token: Some(cancel_token.clone()),
+                        },
+                        make_child_event_handler(),
+                    )
+                    .await
+                }
+            };
+
+            // If an offloaded remote LAN peer yielded or disconnected mid-run, retry once
+            // transparently on the parent's fallback route before failing.
+            let was_remote_offload = matches!(resolved.route, InferenceRoute::Remote(_))
+                && resolved.route != parent_route;
+            if let Err(ref first_err) = loop_res {
+                if was_remote_offload && !cancel_token.is_cancelled() {
+                    tracing::warn!(
+                        subagent_id = %req.subagent_id,
+                        role = %req.role,
+                        error = %first_err,
+                        "Remote LAN peer failed/yielded during subagent execution; retrying once on parent fallback route"
+                    );
+                    let fallback_slot_key =
+                        SingleSlotSubagentCoordinator::single_slot_target_key(&parent_route);
+                    let fallback_shares_parent =
+                        SingleSlotSubagentCoordinator::shares_parent_single_slot(
+                            &parent_route,
+                            &parent_route,
+                        );
+                    let _fallback_same_node_guard = fallback_shares_parent
+                        .then(|| coordinator.register_same_node_active());
+                    let fallback_permit = coordinator
+                        .acquire_execution_slot(
+                            fallback_shares_parent,
+                            fallback_slot_key.as_deref(),
+                            &cancel_token,
+                        )
+                        .await;
+                    if let Some(_fallback_permit) = fallback_permit {
+                        let fallback_llm = RoutedChatLlmAdapter {
+                            mesh: mesh.clone(),
+                            goal_id: req.parent_goal_id,
+                            route: parent_route.clone(),
+                            model_id_hint: None,
+                            thinking_level: None,
+                            cancel_token: cancel_token.clone(),
+                            tx: None,
+                            emit_deltas: false,
+                            last_responder: Arc::new(Mutex::new(None)),
+                        };
+                        loop_res = run_agent_loop(
+                            &child_cfg,
+                            &sys_prompt,
+                            &req.task,
+                            Vec::new(),
+                            AgentLoopContext {
+                                store: &store,
+                                exec_port: &exec_port,
+                                llm_port: &fallback_llm,
+                                tool_registry: &tool_registry,
+                                skill_catalog: &skill_catalog,
+                                mcp_manager: Some(&mcp_manager),
+                                mesh_status_port: Some(mesh_status_port),
+                                approval_waiter: Some(approval_waiter),
+                                subagent_runner: None,
+                                cancel_token: Some(cancel_token.clone()),
+                            },
+                            make_child_event_handler(),
+                        )
+                        .await;
+                    }
+                }
+            }
 
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let final_trace = trace_state.lock().map(|g| g.clone()).unwrap_or_default();

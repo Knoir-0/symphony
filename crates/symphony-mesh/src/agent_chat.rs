@@ -253,7 +253,7 @@ pub(crate) fn sanitize_remote_model_hint(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InferenceRoute {
     Local,
     Remote(NodeId),

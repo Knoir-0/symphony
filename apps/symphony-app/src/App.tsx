@@ -1774,6 +1774,16 @@ export default function App() {
           }
         })
         .catch(() => {});
+      listGoalSubagents(targetGoal)
+        .then((fetched) => {
+          if (!cancelled) {
+            setSubagentsByGoal((prev) => ({
+              ...prev,
+              [targetGoal]: fetched,
+            }));
+          }
+        })
+        .catch(() => {});
     } else {
       setToolInvocationsByGoal((prev) =>
         targetGoal in prev ? prev : { ...prev, [targetGoal]: [] },
@@ -2034,6 +2044,13 @@ export default function App() {
                   delete next[gid];
                   return next;
                 });
+              }
+            })
+            .catch(() => {});
+          listGoalSubagents(gid)
+            .then((fetched) => {
+              if (!cancelled && !pendingDeleteGoalIdsRef.current.has(gid)) {
+                setSubagentsByGoal((prev) => ({ ...prev, [gid]: fetched }));
               }
             })
             .catch(() => {});
@@ -2754,17 +2771,23 @@ export default function App() {
         }));
       }
       if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
-        const [freshMessages, freshTools, freshQuestions, freshApprovals] =
-          await Promise.all([
-            listChatMessages(goalId),
-            listGoalToolInvocations(status.daemon_port, goalId).catch(
-              () => [] as ToolInvocationRecord[],
-            ),
-            listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
-            listPermissionApprovals(goalId).catch(
-              () => [] as PermissionApproval[],
-            ),
-          ]);
+        const [
+          freshMessages,
+          freshTools,
+          freshQuestions,
+          freshApprovals,
+          freshSubagents,
+        ] = await Promise.all([
+          listChatMessages(goalId),
+          listGoalToolInvocations(status.daemon_port, goalId).catch(
+            () => [] as ToolInvocationRecord[],
+          ),
+          listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
+          listPermissionApprovals(goalId).catch(
+            () => [] as PermissionApproval[],
+          ),
+          listGoalSubagents(goalId).catch(() => [] as SubagentRun[]),
+        ]);
         if (
           !pendingDeleteGoalIdsRef.current.has(goalId) &&
           dispatchSeqByGoalRef.current.get(goalId) === turnSeq
@@ -2781,6 +2804,7 @@ export default function App() {
             return next;
           });
           setApprovalsByGoal((prev) => ({ ...prev, [goalId]: freshApprovals }));
+          setSubagentsByGoal((prev) => ({ ...prev, [goalId]: freshSubagents }));
           const hasPendingApprovals = freshApprovals.some(
             (a) => a.status === "pending",
           );

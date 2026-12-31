@@ -1099,6 +1099,31 @@ mod tests {
         assert_eq!(resolved.status, PermissionApprovalStatus::ApprovedOnce);
         assert!(resolved.resolved_at.is_some());
         assert!(store.list_pending_approval_goal_ids().unwrap().is_empty());
+
+        // Subagent-tagged approval round-trip
+        let sa_approval = store
+            .insert_permission_approval(
+                goal.id,
+                &PermissionApprovalInput {
+                    call_id: "call_sa_1".into(),
+                    tool_name: "run_command".into(),
+                    arguments: json!({"argv": ["cargo", "test"]}),
+                    summary: "run_command: cargo test".into(),
+                    reason: "requires approval".into(),
+                    suggested_rule: None,
+                    subagent_id: Some("sa-abc12345".into()),
+                    subagent_role: Some("test-writer".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(sa_approval.subagent_id.as_deref(), Some("sa-abc12345"));
+        assert_eq!(sa_approval.subagent_role.as_deref(), Some("test-writer"));
+        let fetched_sa = store
+            .get_permission_approval(sa_approval.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched_sa.subagent_id.as_deref(), Some("sa-abc12345"));
+        assert_eq!(fetched_sa.subagent_role.as_deref(), Some("test-writer"));
     }
 
     #[test]

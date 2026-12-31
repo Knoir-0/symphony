@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type {
   FileAction,
+  OrchestrationAction,
   PermissionDecision,
   PermissionMatcher,
   PermissionRule,
@@ -16,7 +17,7 @@ import {
   useAndroidBackHandler,
 } from "../../hooks/useAndroidBackHandler";
 
-type RuleDomain = "command" | "file" | "web" | "mcp";
+type RuleDomain = "command" | "file" | "web" | "mcp" | "orchestration";
 
 const COMMAND_PRESETS: { label: string; program: string; argsPrefix: string }[] =
   [
@@ -38,6 +39,7 @@ const FILE_ACTIONS: FileAction[] = [
 ];
 
 const WEB_ACTIONS: WebAction[] = ["search", "fetch"];
+const ORCHESTRATION_ACTIONS: OrchestrationAction[] = ["status", "subagent"];
 
 export const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
   allow: "bg-emerald-500/15 border-emerald-400/35 text-emerald-300",
@@ -47,7 +49,11 @@ export const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
 
 function isEditableDomain(kind: PermissionMatcher["kind"]): kind is RuleDomain {
   return (
-    kind === "command" || kind === "file" || kind === "web" || kind === "mcp"
+    kind === "command" ||
+    kind === "file" ||
+    kind === "web" ||
+    kind === "mcp" ||
+    kind === "orchestration"
   );
 }
 
@@ -129,6 +135,11 @@ export function InlineRuleEditor({
   const [mcpTool, setMcpTool] = useState<string>(() =>
     initialMatcher?.kind === "mcp" ? initialMatcher.tool_glob : "*",
   );
+  const [orchActions, setOrchActions] = useState<OrchestrationAction[]>(() =>
+    initialMatcher?.kind === "orchestration"
+      ? [...initialMatcher.actions]
+      : ["subagent"],
+  );
   const [description, setDescription] = useState<string>(() =>
     mode === "edit" && initialRule ? (initialRule.description ?? "") : "",
   );
@@ -196,6 +207,8 @@ export function InlineRuleEditor({
         if (!srv || !tl) return null;
         return { kind: "mcp", server: srv, tool_glob: tl };
       }
+      case "orchestration":
+        return { kind: "orchestration", actions: orchActions };
     }
   }, [
     preserveMatcher,
@@ -209,6 +222,7 @@ export function InlineRuleEditor({
     webDomain,
     mcpServer,
     mcpTool,
+    orchActions,
   ]);
 
   const scopeLabel = useMemo(() => {
@@ -352,6 +366,7 @@ export function InlineRuleEditor({
                 { value: "file", label: "File" },
                 { value: "web", label: "Web" },
                 { value: "mcp", label: "MCP" },
+                { value: "orchestration", label: "Orchestration" },
               ]}
             />
           </div>
@@ -510,6 +525,30 @@ export function InlineRuleEditor({
             placeholder="Tool name or *"
             className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500/30"
           />
+        </div>
+      )}
+
+      {!preserveMatcher && domain === "orchestration" && (
+        <div className="space-y-1">
+          <label className="block text-[0.6875rem] font-medium text-zinc-400">
+            Actions (empty = all)
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {ORCHESTRATION_ACTIONS.map((act) => (
+              <button
+                key={act}
+                type="button"
+                onClick={() => toggleChip(orchActions, act, setOrchActions)}
+                className={`rounded-full border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
+                  orchActions.includes(act)
+                    ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
+                    : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                {act}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

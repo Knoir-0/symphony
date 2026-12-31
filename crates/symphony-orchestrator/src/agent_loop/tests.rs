@@ -6459,6 +6459,252 @@ async fn subagent_parallel_fanout_reactive_wakeup_and_mode_bounds() {
 }
 
 #[tokio::test]
+async fn subagent_depth_cap_concurrency_limit_cancel_and_cascade() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    struct SlowHangingRunner {
+        captured_tokens: Arc<std::sync::Mutex<Vec<CancellationToken>>>,
+    }
+
+    impl SubagentRunnerPort for SlowHangingRunner {
+        fn spawn_subagent(
+            &self,
+            req: SubagentSpawnRequest,
+            cancel_token: CancellationToken,
+            _on_event: Arc<dyn Fn(AgentLoopEvent) + Send + Sync>,
+        ) -> BoxFuture<'static, ToolExecutionOutput> {
+            self.captured_tokens
+                .lock()
+                .unwrap()
+                .push(cancel_token.clone());
+            Box::pin(async move {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        ToolExecutionOutput::err("subagent", format!("cancelled {}", req.subagent_id), 1)
+                    }
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                        ToolExecutionOutput::ok("subagent", "timed out", 30_000)
+                    }
+                }
+            })
+        }
+    }
+
+    // 1. Depth-1 child loop must NOT expose `subagent` in OpenAI tools.
+    struct InspectChildToolsLlm {
+        saw_subagent_tool: Arc<AtomicBool>,
+    }
+    impl AgentLlmPort for InspectChildToolsLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let has_sa = openai_tools
+                .iter()
+                .any(|t| t["function"]["name"].as_str() == Some("subagent"));
+            self.saw_subagent_tool.store(has_sa, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(ToolChatCompletionOutput {
+                    content: "done".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    prompt_tokens: None,
+                    cached_prompt_tokens: None,
+                    prefill_ms: None,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    truncated: false,
+                })
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", tmp.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Subagent Caps", "Test caps", None)
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(tmp.path()));
+    let captured_tokens = Arc::new(std::sync::Mutex::new(Vec::<CancellationToken>::new()));
+    let runner: Arc<dyn SubagentRunnerPort> = Arc::new(SlowHangingRunner {
+        captured_tokens: Arc::clone(&captured_tokens),
+    });
+
+    let saw_sa = Arc::new(AtomicBool::new(true));
+    let child_llm = InspectChildToolsLlm {
+        saw_subagent_tool: Arc::clone(&saw_sa),
+    };
+    let child_cfg = AgentLoopConfig {
+        max_turns: Some(3),
+        context_length: Some(32_768),
+        model_tier: Some(ModelTier::Large),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: tmp.path().to_string_lossy().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        background_tool_grace_ms: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::Trusted),
+        approval_timeout_secs: Some(5),
+        subagent_options: SubagentLoopOptions {
+            depth: 1,
+            max_depth: 1,
+            max_concurrent: 1,
+            identity: Some(("sa-child".into(), "child".into())),
+        },
+    };
+    run_agent_loop(
+        &child_cfg,
+        "Child prompt.",
+        "check tools",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &child_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            mesh_status_port: None,
+            approval_waiter: None,
+            subagent_runner: Some(Arc::clone(&runner)),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(
+        !saw_sa.load(Ordering::SeqCst),
+        "depth-1 child loop must not expose subagent tool"
+    );
+
+    // 2. Concurrency limit (max_concurrent = 1) rejects second spawn, and parent cancel cascades.
+    struct CapAndCancelLlm {
+        turn: AtomicUsize,
+        parent_cancel: CancellationToken,
+    }
+    impl AgentLlmPort for CapAndCancelLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let t = self.turn.fetch_add(1, Ordering::SeqCst);
+            let pc = self.parent_cancel.clone();
+            Box::pin(async move {
+                if t == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Spawning two with cap 1.".into(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "s1".into(),
+                                name: "subagent".into(),
+                                arguments: json!({ "role": "a", "task": "first" }),
+                                thought_signature: None,
+                            },
+                            ToolCallRequest {
+                                id: "s2".into(),
+                                name: "subagent".into(),
+                                arguments: json!({ "role": "b", "task": "second" }),
+                                thought_signature: None,
+                            },
+                        ],
+                        tokens_generated: 10,
+                        prompt_tokens: None,
+                        cached_prompt_tokens: None,
+                        prefill_ms: None,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        truncated: false,
+                    })
+                } else {
+                    pc.cancel();
+                    Ok(ToolChatCompletionOutput {
+                        content: "cancelled".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 2,
+                        prompt_tokens: None,
+                        cached_prompt_tokens: None,
+                        prefill_ms: None,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        truncated: false,
+                    })
+                }
+            })
+        }
+    }
+
+    let parent_cancel = CancellationToken::new();
+    let cap_cfg = AgentLoopConfig {
+        subagent_options: SubagentLoopOptions {
+            depth: 0,
+            max_depth: 1,
+            max_concurrent: 1,
+            identity: None,
+        },
+        ..child_cfg
+    };
+    let cap_llm = CapAndCancelLlm {
+        turn: AtomicUsize::new(0),
+        parent_cancel: parent_cancel.clone(),
+    };
+    let mut saw_cap_err = false;
+    run_agent_loop(
+        &cap_cfg,
+        "Parent prompt.",
+        "spawn two",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &cap_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            mesh_status_port: None,
+            approval_waiter: None,
+            subagent_runner: Some(runner),
+            cancel_token: Some(parent_cancel),
+        },
+        |ev| {
+            if let AgentLoopEvent::ToolEnd {
+                tool_name,
+                success,
+                output_preview,
+                ..
+            } = ev
+            {
+                if tool_name == "subagent"
+                    && !success
+                    && output_preview.contains("concurrency limit reached")
+                {
+                    saw_cap_err = true;
+                }
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(saw_cap_err, "expected concurrency limit error on 2nd spawn");
+    let tokens = captured_tokens.lock().unwrap();
+    assert_eq!(tokens.len(), 1, "expected exactly 1 subagent spawned");
+    assert!(
+        tokens[0].is_cancelled(),
+        "expected parent cancellation to cascade to running subagent token"
+    );
+}
+
+#[tokio::test]
 async fn same_node_subagents_defer_until_parent_waits_and_drain_batch_before_wakeup() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use symphony_core::domain::SubagentStatus;
