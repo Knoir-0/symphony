@@ -643,11 +643,15 @@ pub(super) fn split_think_for_history(raw: &str) -> (Option<String>, Option<Stri
 }
 
 /// Returns only the visible (non-reasoning) portion of an assistant message, or `None` when the
-/// turn only contained chain-of-thought. Used for semantic checks (e.g. detecting whether a final
-/// turn emitted visible prose or question blocks).
-pub(super) fn strip_think_blocks_for_history(raw: &str) -> Option<String> {
+/// turn only contained chain-of-thought. Used for checkpoint summaries and semantic checks (e.g.
+/// detecting whether a final turn emitted visible prose or question blocks).
+pub fn strip_think_blocks_visible(raw: &str) -> Option<String> {
     let (cleaned, _) = split_think_blocks(raw);
     (!cleaned.is_empty()).then_some(cleaned)
+}
+
+pub(super) fn strip_think_blocks_for_history(raw: &str) -> Option<String> {
+    strip_think_blocks_visible(raw)
 }
 
 /// Builds a clean UI/event preview for tool output, clipping at a word/line boundary with `…`

@@ -1345,6 +1345,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         max_turns: None,
         context_length: Some(active_context_length),
         model_tier: active_model_tier,
+        thinking_level,
         read_only,
         goal_id,
         task_id: None,
@@ -1572,15 +1573,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     continue;
                 }
                 let label = format!("Subagent · {}", sub.title.trim());
-                let summary = sub
-                    .content
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or(sub.title.as_str())
-                    .trim()
-                    .chars()
-                    .take(120)
-                    .collect::<String>();
+                let summary = clean_checkpoint_summary(&sub.content, sub.title.as_str());
                 self.record_single_checkpoint("subagent", label, summary, files);
             }
         }
@@ -1827,14 +1820,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             }
             if !main_modified.is_empty() {
                 let main_cp_id = Uuid::now_v7();
-                let clean_summary: String = summary
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("Agent changes")
-                    .trim()
-                    .chars()
-                    .take(120)
-                    .collect();
+                let clean_summary = clean_checkpoint_summary(summary, "Agent changes");
                 match symphony_exec::create_checkpoint_commit(
                     &checkpoint_store_dir,
                     std::path::Path::new(&workspace.root_path),
@@ -2479,4 +2465,68 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             "remote workspace agent stream closed before delivering final response".into(),
         )
     })
+}
+
+/// Extracts a single-line human-readable checkpoint summary from raw assistant/subagent output,
+/// stripping XML tool-call wrappers and `<think>` / `<|channel>thought` reasoning blocks first.
+fn clean_checkpoint_summary(raw: &str, fallback: &str) -> String {
+    let no_tools = symphony_inference::strip_xml_tool_calls(raw);
+    let visible = symphony_orchestrator::strip_think_blocks_visible(&no_tools);
+    let fallback_clean = fallback.trim();
+    let line = visible
+        .as_deref()
+        .and_then(|v| v.lines().find(|l| !l.trim().is_empty()))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or(if fallback_clean.is_empty() {
+            "Agent changes"
+        } else {
+            fallback_clean
+        });
+    line.chars().take(120).collect()
+}
+
+#[cfg(test)]
+mod checkpoint_summary_tests {
+    use super::clean_checkpoint_summary;
+
+    #[test]
+    fn strips_think_and_gemma_thought_blocks_from_checkpoint_summary() {
+        assert_eq!(
+            clean_checkpoint_summary(
+                "<think>Done. Let me summarize.</think>\n\nFixed **BUG-TETRIS-3** in tetris.",
+                "Agent changes"
+            ),
+            "Fixed **BUG-TETRIS-3** in tetris."
+        );
+        assert_eq!(
+            clean_checkpoint_summary(
+                "<|channel>thought\nAll checks passed.<channel|>\nUpdated gravity-well input handling.",
+                "Agent changes"
+            ),
+            "Updated gravity-well input handling."
+        );
+    }
+
+    #[test]
+    fn falls_back_cleanly_when_output_only_contains_reasoning_or_tool_calls() {
+        assert_eq!(
+            clean_checkpoint_summary("<think>Only internal reasoning</think>", "Agent changes"),
+            "Agent changes"
+        );
+        assert_eq!(
+            clean_checkpoint_summary(
+                "<think>Unclosed reasoning without final answer",
+                "Refactor parser"
+            ),
+            "Refactor parser"
+        );
+        assert_eq!(
+            clean_checkpoint_summary(
+                "<tool_call>{\"name\":\"file\",\"arguments\":{}}</tool_call>",
+                "Edit script"
+            ),
+            "Edit script"
+        );
+    }
 }

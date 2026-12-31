@@ -41,7 +41,6 @@ use compaction::{
     execute_compaction_handoff, hard_compaction_threshold_tokens, is_context_overflow_error,
     nudge_threshold_tokens, CompactionTrigger, ContextUsageTracker,
 };
-pub use context::strip_think_blocks;
 pub(crate) use context::{
     clip_chars_at_line_boundary, estimate_messages_tokens, normalize_rel_path,
     parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
@@ -51,6 +50,7 @@ use context::{
     dedupe_turn_context_sections, extract_markdown_questions, push_user_notice,
     split_think_for_history, strip_think_blocks_for_history,
 };
+pub use context::{strip_think_blocks, strip_think_blocks_visible};
 use tool_dispatch::{
     await_with_subagent_progress, build_static_orchestration_guidance, dispatch_single_tool,
     execute_delegate_subtasks, execute_get_mesh_status, execute_symphony_status,
@@ -222,6 +222,9 @@ pub struct AgentLoopConfig {
     /// Active model's capability tier (`Small`, `Medium`, `Large`). When set, skills whose
     /// `min_model_tier` exceeds this tier are omitted from the skill index and auto-matching.
     pub model_tier: Option<ModelTier>,
+    /// Optional thinking level selected for this turn/automation (propagated to delegated
+    /// subagents running on local or desktop workers so subagents respect the session budget).
+    pub thinking_level: Option<symphony_core::domain::ThinkingLevel>,
     pub read_only: bool,
     pub goal_id: Uuid,
     pub task_id: Option<Uuid>,
@@ -348,6 +351,9 @@ pub struct SubagentTaskSpec {
     /// runs a single-turn completion against the attached context (saving prefill tokens on small peers).
     #[serde(default)]
     pub single_shot: Option<bool>,
+    /// Optional thinking level inherited from the parent Conductor session/automation.
+    #[serde(default)]
+    pub thinking_level: Option<symphony_core::domain::ThinkingLevel>,
 }
 
 /// Completed result returned by a subagent worker for `delegate_subtasks`.
@@ -1493,6 +1499,7 @@ where
                             let workspace = config.workspace.clone();
                             let worktree_path = config.worktree_path.clone();
                             let parent_context_length = config.context_length;
+                            let parent_thinking_level = config.thinking_level;
                             let session_read_only = config.read_only;
                             let call_id = call.id.clone();
                             let progress_tx = Some(subagent_progress_tx.clone());
@@ -1504,6 +1511,7 @@ where
                                     worktree_path,
                                     clean_args,
                                     parent_context_length,
+                                    parent_thinking_level,
                                     session_read_only,
                                     false,
                                     call_id,

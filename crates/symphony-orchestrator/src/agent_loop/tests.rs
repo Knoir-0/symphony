@@ -179,6 +179,7 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
     let cfg = AgentLoopConfig {
         max_turns: None,
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -306,6 +307,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
     let cfg = AgentLoopConfig {
         max_turns: None,
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -480,6 +482,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -693,6 +696,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
     let cfg = AgentLoopConfig {
         max_turns: Some(6),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -907,6 +911,7 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
     let cfg = AgentLoopConfig {
         max_turns: Some(6),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -1103,6 +1108,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
     let cfg = AgentLoopConfig {
         max_turns: Some(5),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -1256,6 +1262,7 @@ async fn delegate_subtasks_runs_synchronously_when_solo() {
     let cfg = AgentLoopConfig {
         max_turns: Some(5),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -1424,6 +1431,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -1648,6 +1656,7 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
     let cfg = AgentLoopConfig {
         max_turns: Some(8),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -1822,6 +1831,7 @@ async fn mutating_tool_clears_duplicate_detection() {
     let cfg = AgentLoopConfig {
         max_turns: Some(8),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -2065,6 +2075,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     let cfg = AgentLoopConfig {
         max_turns: Some(6),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: chat_goal.id,
         task_id: None,
@@ -2246,6 +2257,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     let cfg_agent = AgentLoopConfig {
         max_turns: Some(2),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: chat_goal.id,
         task_id: None,
@@ -2423,6 +2435,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
         repo.display().to_string(),
         json!({ "subtasks": ten_items }),
         Some(16_384),
+        None,
         false,
         false,
         "call-10".into(),
@@ -2446,6 +2459,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
         repo.display().to_string(),
         json!({ "subtasks": twenty_six_items }),
         Some(8_192),
+        None,
         false,
         false,
         "call-26".into(),
@@ -2473,6 +2487,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
         repo.display().to_string(),
         json!({ "subtasks": [{ "title": "Single deep brief", "prompt": "Return full code" }] }),
         Some(32_768),
+        None,
         false,
         false,
         "call-1".into(),
@@ -2609,6 +2624,7 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
             }]
         }),
         Some(8_192),
+        None,
         false,
         false,
         "call-audit".into(),
@@ -2676,6 +2692,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
             ]
         }),
         Some(8_192),
+        None,
         false,
         false,
         "c-overlap".into(),
@@ -2699,6 +2716,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
             ]
         }),
         Some(8_192),
+        None,
         false,
         false,
         "c-res".into(),
@@ -2723,6 +2741,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
             ]
         }),
         Some(8_192),
+        None,
         true,
         false,
         "c-ro".into(),
@@ -2814,6 +2833,7 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
             ]
         }),
         Some(32_768),
+        Some(symphony_core::domain::ThinkingLevel::Low),
         false,
         false,
         "c-auto".into(),
@@ -2835,6 +2855,16 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
     let specs = captured.lock().unwrap();
     assert_eq!(specs.len(), 2);
     assert!(specs[0].allow_writes);
+    assert_eq!(
+        specs[0].thinking_level,
+        Some(symphony_core::domain::ThinkingLevel::Low)
+    );
+    assert_eq!(
+        specs[1].thinking_level,
+        Some(symphony_core::domain::ThinkingLevel::Low)
+    );
+    assert!(!specs[0].system_prompt.contains("`git`"));
+    assert!(!specs[1].system_prompt.contains("`git`"));
     assert_eq!(
         specs[0].owned_target_files,
         vec!["games/gw/index.html", "games/gw/script.js"]
@@ -2924,6 +2954,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(8192),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -3060,6 +3091,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(8192),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -3335,6 +3367,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
     let cfg = AgentLoopConfig {
         max_turns: Some(5),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -3461,6 +3494,7 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
         repo.display().to_string(),
         json!({ "subtasks": items }),
         Some(65_536),
+        None,
         false,
         false,
         "call-10-verbose".into(),
@@ -3551,6 +3585,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -3721,6 +3756,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
     let cfg = AgentLoopConfig {
         max_turns: Some(6),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -3992,6 +4028,7 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
             }]
         }),
         Some(65_536),
+        None,
         false,
         false,
         "call-ranged-1".into(),
@@ -4036,6 +4073,7 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
             ]
         }),
         Some(65_536),
+        None,
         false,
         false,
         "call-ranged-overlap".into(),
@@ -4115,6 +4153,7 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -4249,6 +4288,7 @@ async fn truncated_empty_think_turn_exits_with_visible_notice() {
     let cfg = AgentLoopConfig {
         max_turns: None,
         context_length: Some(8_192),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -4440,6 +4480,7 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
     let cfg = AgentLoopConfig {
         max_turns: Some(30),
         context_length: Some(65_536),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -4667,6 +4708,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
     let cfg = AgentLoopConfig {
         max_turns: Some(6),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -4841,6 +4883,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(8_192),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -4971,6 +5014,7 @@ async fn progressive_disclosure_skill_loading_indexes_without_eager_injection_an
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -5100,6 +5144,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
     let cfg1 = AgentLoopConfig {
         max_turns: Some(2),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal1.id,
         task_id: None,
@@ -5247,6 +5292,7 @@ async fn non_git_workspace_omits_git_tools_from_agent_loop() {
     let cfg = AgentLoopConfig {
         max_turns: Some(2),
         context_length: Some(65_536),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -5366,6 +5412,7 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
     let cfg = AgentLoopConfig {
         max_turns: Some(3),
         context_length: Some(8_192),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -5523,6 +5570,7 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
     let cfg = AgentLoopConfig {
         max_turns: Some(1),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -5680,6 +5728,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -5832,6 +5881,7 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
     let cfg = AgentLoopConfig {
         max_turns: Some(4),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -5996,6 +6046,7 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
         max_turns: Some(4),
         context_length: Some(16_384),
         model_tier: None,
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -6150,6 +6201,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
         max_turns: Some(4),
         context_length: Some(16_384),
         model_tier: None,
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -6442,6 +6494,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
+        thinking_level: None,
         read_only: false,
         max_turns: Some(2),
         include_xml_tool_guide: false,
@@ -6579,6 +6632,7 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
+        thinking_level: None,
         read_only: false,
         max_turns: Some(4),
         include_xml_tool_guide: false,
@@ -7097,6 +7151,7 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
+        thinking_level: None,
         read_only: false,
         max_turns: Some(4),
         include_xml_tool_guide: true,
@@ -7224,6 +7279,7 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
+        thinking_level: None,
         read_only: false,
         max_turns: Some(6),
         include_xml_tool_guide: false,
@@ -7360,6 +7416,7 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
     let cfg = AgentLoopConfig {
         max_turns: Some(2),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -7534,6 +7591,7 @@ Follow the workspace security audit checklist.
     let mut cfg = AgentLoopConfig {
         max_turns: Some(2),
         context_length: Some(16_384),
+        thinking_level: None,
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -7721,6 +7779,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
     let mut cfg = AgentLoopConfig {
         max_turns: Some(2),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -7946,6 +8005,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
     let strict_cfg = AgentLoopConfig {
         max_turns: Some(3),
         context_length: Some(32_768),
+        thinking_level: None,
         read_only: false,
         goal_id: goal.id,
         task_id: None,
@@ -8121,6 +8181,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
+        thinking_level: None,
         read_only: false,
         max_turns: Some(3),
         include_xml_tool_guide: false,

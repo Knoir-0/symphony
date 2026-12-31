@@ -88,8 +88,11 @@ impl SubagentDelegationPort for OrchestratorEngine {
                     .clamp(1, MAX_DELEGATED_SUBTASKS)
                     .min(capped.len())
             } else {
+                // When no remote workers are available (`remote_worker_slots == 0`), run subtasks
+                // sequentially (`max_concurrency = 1`) on the single-slot local Conductor so
+                // multi-turn subagents reuse KV cache instead of interleaving and evicting it.
                 (remote_worker_slots + 1)
-                    .clamp(2, MAX_DELEGATED_SUBTASKS)
+                    .clamp(1, MAX_DELEGATED_SUBTASKS)
                     .min(capped.len())
             };
 
@@ -135,6 +138,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     spec.owned_target_files,
                                     spec.prefer_remote_workers,
                                     spec.single_shot,
+                                    spec.thinking_level,
                                     progress.as_ref(),
                                 )
                                 .await
@@ -146,6 +150,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 spec.system_prompt,
                                 spec.user_prompt,
                                 spec.prefer_remote_workers,
+                                spec.thinking_level,
                             )
                             .await
                             .map(|payload| super::scheduling::AdHocSubtaskOutcome {
@@ -412,14 +417,14 @@ impl SubagentProgressCtx {
         worker: &str,
         model_id: Option<String>,
         turn: usize,
-        max_turns: usize,
+        max_turns: Option<usize>,
         tokens_generated: Option<u32>,
     ) {
         let mut ev = self.base("running");
         ev.worker_display_name = Some(worker.to_string());
         ev.model_id = model_id;
         ev.turn = Some(turn);
-        ev.max_turns = Some(max_turns);
+        ev.max_turns = max_turns;
         ev.tokens_generated = tokens_generated;
         let _ = self.tx.send(ev);
     }
@@ -429,14 +434,14 @@ impl SubagentProgressCtx {
         worker: &str,
         model_id: Option<String>,
         turn: usize,
-        max_turns: usize,
+        max_turns: Option<usize>,
         tokens_generated: u32,
     ) {
         let mut ev = self.base("running");
         ev.worker_display_name = Some(worker.to_string());
         ev.model_id = model_id;
         ev.turn = Some(turn);
-        ev.max_turns = Some(max_turns);
+        ev.max_turns = max_turns;
         ev.tokens_generated = Some(tokens_generated);
         let _ = self.tx.send(ev);
     }
@@ -446,14 +451,14 @@ impl SubagentProgressCtx {
         from_worker: &str,
         reason: String,
         turn: usize,
-        max_turns: usize,
+        max_turns: Option<usize>,
         tokens_generated: Option<u32>,
     ) {
         let mut ev = self.base("yielded");
         ev.worker_display_name = Some(from_worker.to_string());
         ev.handoff_note = Some(format!("{from_worker} yielded ({reason}) → failing over"));
         ev.turn = Some(turn);
-        ev.max_turns = Some(max_turns);
+        ev.max_turns = max_turns;
         ev.tokens_generated = tokens_generated;
         let _ = self.tx.send(ev);
     }
@@ -463,13 +468,13 @@ impl SubagentProgressCtx {
         from_worker: &str,
         reason: String,
         turn: usize,
-        max_turns: usize,
+        max_turns: Option<usize>,
     ) {
         let mut ev = self.base("yielded");
         ev.worker_display_name = Some(from_worker.to_string());
         ev.handoff_note = Some(format!("{from_worker} failed ({reason}) → failing over"));
         ev.turn = Some(turn);
-        ev.max_turns = Some(max_turns);
+        ev.max_turns = max_turns;
         let _ = self.tx.send(ev);
     }
 
@@ -481,7 +486,7 @@ impl SubagentProgressCtx {
         tool_name: &str,
         tool_detail: String,
         turn: usize,
-        max_turns: usize,
+        max_turns: Option<usize>,
         tokens_generated: Option<u32>,
     ) {
         let mut ev = self.base("tool_call");
@@ -490,7 +495,7 @@ impl SubagentProgressCtx {
         ev.tool_name = Some(tool_name.to_string());
         ev.tool_detail = Some(tool_detail);
         ev.turn = Some(turn);
-        ev.max_turns = Some(max_turns);
+        ev.max_turns = max_turns;
         ev.tokens_generated = tokens_generated;
         let _ = self.tx.send(ev);
     }

@@ -120,6 +120,52 @@ pub trait InferenceMeshPort: Send + Sync {
         )
     }
 
+    /// Variant of [`Self::execute_on_remote_worker`] carrying an optional parent `thinking_level`.
+    fn execute_on_remote_worker_with_thinking(
+        &self,
+        worker_id: NodeId,
+        task_id: Uuid,
+        lease_id: Uuid,
+        system_prompt: String,
+        user_prompt: String,
+        _thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+        self.execute_on_remote_worker(worker_id, task_id, lease_id, system_prompt, user_prompt)
+    }
+
+    /// Variant of [`Self::execute_on_local_conductor`] carrying an optional parent `thinking_level`.
+    fn execute_on_local_conductor_with_thinking(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+        _thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+        self.execute_on_local_conductor(system_prompt, user_prompt)
+    }
+
+    /// Variant of [`Self::execute_on_remote_worker_with_tools_streaming`] carrying an optional
+    /// parent `thinking_level` (honored on desktop workers while small edge peers keep their caps).
+    #[allow(clippy::too_many_arguments)]
+    fn execute_on_remote_worker_with_tools_streaming_with_thinking(
+        &self,
+        worker_id: NodeId,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: Vec<AgentChatMessage>,
+        openai_tools: Vec<serde_json::Value>,
+        on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+        _thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+        self.execute_on_remote_worker_with_tools_streaming(
+            worker_id,
+            task_id,
+            lease_id,
+            messages,
+            openai_tools,
+            on_token_progress,
+        )
+    }
+
     /// Structured multi-turn + OpenAI tool-schema execution on the local Conductor.
     /// Defaults to flattening `messages` into `execute_on_local_conductor` for mock/legacy adapters.
     fn execute_on_local_conductor_with_tools(
@@ -129,6 +175,17 @@ pub trait InferenceMeshPort: Send + Sync {
     ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
         let (sys, transcript) = flatten_agent_messages(&messages);
         self.execute_on_local_conductor(sys, transcript)
+    }
+
+    /// Variant of [`Self::execute_on_local_conductor_with_tools`] carrying an optional parent
+    /// `thinking_level` so local subagents inherit the session/automation thinking budget.
+    fn execute_on_local_conductor_with_tools_and_thinking(
+        &self,
+        messages: Vec<AgentChatMessage>,
+        openai_tools: Vec<serde_json::Value>,
+        _thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+        self.execute_on_local_conductor_with_tools(messages, openai_tools)
     }
 }
 
@@ -315,7 +372,10 @@ impl WorkspaceExecPort for WorktreeWriteLockExecPort {
 
 pub(super) const MAX_WORKER_HANDOFFS_PER_TASK: usize = 4;
 pub(super) const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
-pub(super) const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
+pub(super) const SUBAGENT_MAX_BACKSTOP_TURNS: usize = 24;
+pub(super) const SUBAGENT_MAX_CONSECUTIVE_DUPLICATE_TURNS: usize = 3;
+pub(super) const SUBAGENT_MAX_CONSECUTIVE_ERROR_TURNS: usize = 3;
+pub(super) const SUBAGENT_FALLBACK_PROMPT_TOKEN_CEILING: usize = 24_000;
 pub(super) const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
 pub(super) const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
 pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &["file", "files"];
