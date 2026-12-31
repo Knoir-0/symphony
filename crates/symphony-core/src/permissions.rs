@@ -110,6 +110,7 @@ impl MemoryAction {
 pub enum OrchestrationAction {
     Status,
     ManageGoal,
+    Subagent,
 }
 
 impl OrchestrationAction {
@@ -117,6 +118,7 @@ impl OrchestrationAction {
         match self {
             Self::Status => "status",
             Self::ManageGoal => "manage_goal",
+            Self::Subagent => "subagent",
         }
     }
 }
@@ -428,6 +430,10 @@ pub struct PermissionApproval {
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_role: Option<String>,
 }
 
 /// Input payload for creating a new pending approval request.
@@ -440,6 +446,10 @@ pub struct PermissionApprovalInput {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_rule: Option<PermissionMatcher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_role: Option<String>,
 }
 
 /// Structured representation of a single tool invocation to evaluate.
@@ -684,6 +694,13 @@ impl PermissionPolicy {
             "symphony_status" => {
                 self.evaluate(&ToolInvocation::Orchestration {
                     action: OrchestrationAction::Status,
+                })
+                .decision
+                    != PermissionDecision::Deny
+            }
+            "subagent" => {
+                self.evaluate(&ToolInvocation::Orchestration {
+                    action: OrchestrationAction::Subagent,
                 })
                 .decision
                     != PermissionDecision::Deny
@@ -1010,7 +1027,7 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
         ),
         ToolInvocation::Memory { .. } => allow("workspace memory allowed in Plan mode"),
         ToolInvocation::Orchestration {
-            action: OrchestrationAction::Status,
+            action: OrchestrationAction::Status | OrchestrationAction::Subagent,
         } => allow("read-only orchestration allowed in Plan mode"),
         ToolInvocation::Orchestration {
             action: OrchestrationAction::ManageGoal,

@@ -366,6 +366,37 @@ pub enum DaemonChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentStarted {
+        subagent_id: String,
+        role: String,
+        task: String,
+        mode: symphony_core::domain::SubagentMode,
+        route_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
+    SubagentProgress {
+        subagent_id: String,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_args_summary: Option<String>,
+        duration_ms: u64,
+    },
+    SubagentCompleted {
+        subagent_id: String,
+        role: String,
+        success: bool,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        tokens_generated: u32,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
     Done {
         response: ChatTurnResponse,
     },
@@ -436,6 +467,14 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route(
             "/v1/goals/:goal_id/approvals",
             get(handle_list_permission_approvals),
+        )
+        .route(
+            "/v1/goals/:goal_id/subagents",
+            get(handle_list_goal_subagents),
+        )
+        .route(
+            "/v1/goals/:goal_id/subagents/:subagent_id/cancel",
+            post(handle_cancel_subagent),
         )
         .route(
             "/v1/approvals/:approval_id/resolve",
@@ -1296,6 +1335,57 @@ async fn handle_chat_completions(
                     output_preview,
                     modified_files,
                 }),
+                RemoteAgentChatSseEvent::SubagentStarted {
+                    subagent_id,
+                    role,
+                    task,
+                    mode,
+                    route_label,
+                    model_id,
+                } => Some(DaemonChatSseEvent::SubagentStarted {
+                    subagent_id,
+                    role,
+                    task,
+                    mode,
+                    route_label,
+                    model_id,
+                }),
+                RemoteAgentChatSseEvent::SubagentProgress {
+                    subagent_id,
+                    status,
+                    turns_used,
+                    active_tool,
+                    active_args_summary,
+                    duration_ms,
+                } => Some(DaemonChatSseEvent::SubagentProgress {
+                    subagent_id,
+                    status,
+                    turns_used,
+                    active_tool,
+                    active_args_summary,
+                    duration_ms,
+                }),
+                RemoteAgentChatSseEvent::SubagentCompleted {
+                    subagent_id,
+                    role,
+                    success,
+                    status,
+                    turns_used,
+                    tokens_generated,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                } => Some(DaemonChatSseEvent::SubagentCompleted {
+                    subagent_id,
+                    role,
+                    success,
+                    status,
+                    turns_used,
+                    tokens_generated,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                }),
                 RemoteAgentChatSseEvent::Done { .. } | RemoteAgentChatSseEvent::Error { .. } => {
                     None
                 }
@@ -1623,6 +1713,28 @@ async fn handle_list_permission_approvals(
         .list_permission_approvals(goal_id)
         .map(Json)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_list_goal_subagents(
+    Path(goal_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<
+    Json<Vec<symphony_core::domain::SubagentRun>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .store()
+        .list_subagent_runs(goal_id)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_cancel_subagent(
+    Path((_goal_id, subagent_id)): Path<(Uuid, String)>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> Json<CancelDownloadResponse> {
+    let cancelled = st.mesh.cancel_subagent(&subagent_id);
+    Json(CancelDownloadResponse { cancelled })
 }
 
 async fn handle_resolve_permission_approval(

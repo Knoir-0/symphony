@@ -383,6 +383,30 @@ CREATE TABLE IF NOT EXISTS goal_transcripts (
 );
 "#;
 
+const MIGRATION_0015_SUBAGENT_RUNS: &str = r#"
+CREATE TABLE IF NOT EXISTS subagent_runs (
+    id TEXT PRIMARY KEY,
+    parent_goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    task TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    route_label TEXT NOT NULL,
+    node_id TEXT,
+    model_id TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    turns_used INTEGER NOT NULL DEFAULT 0,
+    tokens_generated INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    summary_output TEXT,
+    modified_files_json TEXT NOT NULL DEFAULT '[]',
+    trace_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_runs_goal
+    ON subagent_runs(parent_goal_id, created_at ASC);
+"#;
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 13,
@@ -392,6 +416,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 14,
         sql: MIGRATION_0014_GOAL_TRANSCRIPTS,
+        disable_foreign_keys: false,
+    },
+    Migration {
+        version: 15,
+        sql: MIGRATION_0015_SUBAGENT_RUNS,
         disable_foreign_keys: false,
     },
 ];
@@ -466,6 +495,8 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
     ensure_column_exists(conn, "goals", "last_model_id", "TEXT")?;
     ensure_column_exists(conn, "goals", "last_thinking_level", "TEXT")?;
     ensure_column_exists(conn, "goals", "last_target_node_id", "TEXT")?;
+    ensure_column_exists(conn, "permission_approvals", "subagent_id", "TEXT")?;
+    ensure_column_exists(conn, "permission_approvals", "subagent_role", "TEXT")?;
 
     // Clean up legacy unused tables/columns on pre-existing databases.
     conn.execute_batch(

@@ -9,6 +9,7 @@ mod goals_facade;
 pub mod orchestrator_bridge;
 pub mod pairing;
 mod peer_sync;
+mod subagent_runner;
 #[cfg(test)]
 mod tests;
 pub mod transport;
@@ -348,6 +349,7 @@ pub struct MeshInner {
             tokio::sync::oneshot::Sender<symphony_core::permissions::PermissionApprovalStatus>,
         >,
     >,
+    pub(crate) active_subagent_cancels: Mutex<BTreeMap<String, CancellationToken>>,
     pub(crate) sse_owned_goals: Mutex<BTreeSet<Uuid>>,
     pub(crate) recently_aborted_goals: Mutex<BTreeMap<Uuid, AbortedGoalRecord>>,
     pub(crate) cached_agent_transcripts: Mutex<BTreeMap<Uuid, CachedAgentTranscript>>,
@@ -363,6 +365,19 @@ pub struct MeshInner {
     pub(crate) orchestrator: OnceLock<OrchestratorEngine>,
     pub(crate) automation_delegate: OnceLock<Arc<dyn AutomationSyncDelegate>>,
     pub(crate) shutdown: CancellationToken,
+}
+
+impl MeshManager {
+    /// Cancels an active background subagent by ID. Returns `true` if a running subagent was found.
+    pub fn cancel_subagent(&self, subagent_id: &str) -> bool {
+        if let Ok(cancels) = self.inner.active_subagent_cancels.lock() {
+            if let Some(tok) = cancels.get(subagent_id) {
+                tok.cancel();
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl MeshInner {
@@ -793,6 +808,7 @@ impl MeshManager {
             active_remote_chat_peers: Mutex::new(BTreeMap::new()),
             remote_compute_goal_owners: Mutex::new(BTreeMap::new()),
             pending_approval_waiters: Mutex::new(BTreeMap::new()),
+            active_subagent_cancels: Mutex::new(BTreeMap::new()),
             sse_owned_goals: Mutex::new(BTreeSet::new()),
             recently_aborted_goals: Mutex::new(BTreeMap::new()),
             cached_agent_transcripts: Mutex::new(BTreeMap::new()),

@@ -185,8 +185,8 @@ impl SymphonyStore {
         guard.execute(
             "INSERT INTO permission_approvals (
                 id, goal_id, call_id, tool_name, arguments_json, summary, reason,
-                suggested_rule_json, status, created_at, resolved_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, NULL)",
+                suggested_rule_json, status, created_at, resolved_at, subagent_id, subagent_role
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, NULL, ?10, ?11)",
             params![
                 id.to_string(),
                 goal_id.to_string(),
@@ -197,6 +197,8 @@ impl SymphonyStore {
                 input.reason,
                 suggested_json,
                 now.to_rfc3339(),
+                input.subagent_id,
+                input.subagent_role,
             ],
         )?;
         guard.execute(
@@ -216,6 +218,8 @@ impl SymphonyStore {
             status: PermissionApprovalStatus::Pending,
             created_at: now,
             resolved_at: None,
+            subagent_id: input.subagent_id.clone(),
+            subagent_role: input.subagent_role.clone(),
         })
     }
 
@@ -225,7 +229,7 @@ impl SymphonyStore {
         let row = guard
             .query_row(
                 "SELECT id, goal_id, call_id, tool_name, arguments_json, summary, reason,
-                        suggested_rule_json, status, created_at, resolved_at
+                        suggested_rule_json, status, created_at, resolved_at, subagent_id, subagent_role
                  FROM permission_approvals
                  WHERE id = ?1",
                 params![approval_id.to_string()],
@@ -240,7 +244,7 @@ impl SymphonyStore {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
             "SELECT id, goal_id, call_id, tool_name, arguments_json, summary, reason,
-                    suggested_rule_json, status, created_at, resolved_at
+                    suggested_rule_json, status, created_at, resolved_at, subagent_id, subagent_role
              FROM permission_approvals
              WHERE goal_id = ?1
              ORDER BY created_at ASC",
@@ -296,7 +300,7 @@ impl SymphonyStore {
         }
         let rec = guard.query_row(
             "SELECT id, goal_id, call_id, tool_name, arguments_json, summary, reason,
-                    suggested_rule_json, status, created_at, resolved_at
+                    suggested_rule_json, status, created_at, resolved_at, subagent_id, subagent_role
              FROM permission_approvals
              WHERE id = ?1",
             params![approval_id.to_string()],
@@ -951,6 +955,8 @@ fn map_permission_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Perm
     let status_str: String = row.get(8)?;
     let created_str: String = row.get(9)?;
     let resolved_str: Option<String> = row.get(10)?;
+    let subagent_id: Option<String> = row.get(11).unwrap_or(None);
+    let subagent_role: Option<String> = row.get(12).unwrap_or(None);
 
     let id = Uuid::parse_str(&id_str).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -1002,6 +1008,8 @@ fn map_permission_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Perm
         status,
         created_at,
         resolved_at,
+        subagent_id,
+        subagent_role,
     })
 }
 
@@ -1073,6 +1081,8 @@ mod tests {
                         actions: vec![crate::permissions::WebAction::Fetch],
                         domain_glob: Some("example.com".into()),
                     }),
+                    subagent_id: None,
+                    subagent_role: None,
                 },
             )
             .unwrap();
@@ -1159,6 +1169,8 @@ mod tests {
                     summary: "web fetch: https://a.example".into(),
                     reason: "needs approval".into(),
                     suggested_rule: None,
+                    subagent_id: None,
+                    subagent_role: None,
                 },
             )
             .unwrap();
@@ -1172,6 +1184,8 @@ mod tests {
                     summary: "web fetch: https://b.example".into(),
                     reason: "needs approval".into(),
                     suggested_rule: None,
+                    subagent_id: None,
+                    subagent_role: None,
                 },
             )
             .unwrap();

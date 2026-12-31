@@ -13,7 +13,7 @@ pub use agent_loop::{
     run_agent_loop, strip_think_blocks, AgentLlmPort, AgentLoopConfig, AgentLoopContext,
     AgentLoopEvent, AgentLoopResult, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusPort,
     MeshStatusReport, SessionContextSkill, SessionContextSnapshot, SessionContextTool,
-    SESSION_CONTEXT_TOOL_NAME,
+    SubagentLoopOptions, SubagentRunnerPort, SubagentSpawnRequest, SESSION_CONTEXT_TOOL_NAME,
 };
 pub use engine::{
     BoxFuture, InferenceMeshPort, LocalWorkspaceExecPort, OrchestratorEngine, WorkspaceExecPort,

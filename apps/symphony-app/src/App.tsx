@@ -42,10 +42,12 @@ import {
   listActiveChatStreams,
   listAutomations,
   listChatMessages,
+  cancelSubagent,
   listChatSessions,
   listErrorLogs,
   listExternalProviders,
   listGoalQuestions,
+  listGoalSubagents,
   listGoalToolInvocations,
   listPendingApprovalGoalIds,
   listPendingQuestionGoalIds,
@@ -90,6 +92,7 @@ import {
   type NotificationNavigationTarget,
   type PendingAttachment,
   type QueuedPrompt,
+  type SubagentRun,
   type ToolInvocationRecord,
   type ThinkingLevel,
   type UpsertExternalProviderRequest,
@@ -704,6 +707,9 @@ export default function App() {
   >({});
   const [approvalsByGoal, setApprovalsByGoal] = useState<
     Record<string, PermissionApproval[]>
+  >({});
+  const [subagentsByGoal, setSubagentsByGoal] = useState<
+    Record<string, SubagentRun[]>
   >({});
   const [pendingApprovalGoalIds, setPendingApprovalGoalIds] = useState<
     Record<string, boolean>
@@ -1497,21 +1503,28 @@ export default function App() {
   const refreshGoalHistory = useCallback(async (goalId: string) => {
     if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
     try {
-      const [fetchedMessages, fetchedTools, fetchedQuestions, fetchedApprovals] =
-        await Promise.all([
-          listChatMessages(goalId),
-          isTauriRuntime()
-            ? listGoalToolInvocations(daemonPortRef.current, goalId).catch(
-                () => [] as ToolInvocationRecord[],
-              )
-            : Promise.resolve([] as ToolInvocationRecord[]),
-          listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
-          listPermissionApprovals(goalId).catch(
-            () => [] as PermissionApproval[],
-          ),
-        ]);
+      const [
+        fetchedMessages,
+        fetchedTools,
+        fetchedQuestions,
+        fetchedApprovals,
+        fetchedSubagents,
+      ] = await Promise.all([
+        listChatMessages(goalId),
+        isTauriRuntime()
+          ? listGoalToolInvocations(daemonPortRef.current, goalId).catch(
+              () => [] as ToolInvocationRecord[],
+            )
+          : Promise.resolve([] as ToolInvocationRecord[]),
+        listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
+        listPermissionApprovals(goalId).catch(
+          () => [] as PermissionApproval[],
+        ),
+        listGoalSubagents(goalId).catch(() => [] as SubagentRun[]),
+      ]);
       if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
         setApprovalsByGoal((prev) => ({ ...prev, [goalId]: fetchedApprovals }));
+        setSubagentsByGoal((prev) => ({ ...prev, [goalId]: fetchedSubagents }));
         const hasPendingApprovals = fetchedApprovals.some(
           (a) => a.status === "pending",
         );
@@ -1849,6 +1862,103 @@ export default function App() {
         return;
       }
       markGoalGeneratingIfRemote(payload.goal_id);
+      if (payload.kind === "subagent_started") {
+        setSubagentsByGoal((prev) => {
+          const list = prev[payload.goal_id] ?? [];
+          if (list.some((s) => s.id === payload.subagent_id)) return prev;
+          const nextRun: SubagentRun = {
+            id: payload.subagent_id,
+            parent_goal_id: payload.goal_id,
+            role: payload.role,
+            task: payload.task,
+            mode: payload.mode,
+            route_label: payload.route_label,
+            model_id: payload.model_id ?? null,
+            status: "running",
+            turns_used: 0,
+            tokens_generated: 0,
+            duration_ms: 0,
+            summary_output: null,
+            modified_files: [],
+            trace: [],
+            created_at: new Date().toISOString(),
+            completed_at: null,
+          };
+          return { ...prev, [payload.goal_id]: [...list, nextRun] };
+        });
+        return;
+      }
+      if (payload.kind === "subagent_progress") {
+        setSubagentsByGoal((prev) => {
+          const list = prev[payload.goal_id] ?? [];
+          return {
+            ...prev,
+            [payload.goal_id]: list.map((s) => {
+              if (s.id !== payload.subagent_id) return s;
+              const nextTrace = [...s.trace];
+              if (payload.active_tool) {
+                const alreadyRunning =
+                  nextTrace.length > 0 &&
+                  nextTrace[nextTrace.length - 1].tool_name ===
+                    payload.active_tool &&
+                  nextTrace[nextTrace.length - 1].status === "running";
+                if (!alreadyRunning) {
+                  nextTrace.push({
+                    tool_name: payload.active_tool,
+                    args_summary: payload.active_args_summary ?? "",
+                    status:
+                      payload.status === "paused_approval"
+                        ? "paused"
+                        : "running",
+                    duration_ms: null,
+                  });
+                }
+              }
+              return {
+                ...s,
+                status: payload.status,
+                turns_used: Math.max(s.turns_used, payload.turns_used),
+                duration_ms: payload.duration_ms,
+                trace: nextTrace,
+              };
+            }),
+          };
+        });
+        return;
+      }
+      if (payload.kind === "subagent_completed") {
+        setSubagentsByGoal((prev) => {
+          const list = prev[payload.goal_id] ?? [];
+          return {
+            ...prev,
+            [payload.goal_id]: list.map((s) =>
+              s.id === payload.subagent_id
+                ? {
+                    ...s,
+                    status: payload.status,
+                    turns_used: payload.turns_used,
+                    tokens_generated: payload.tokens_generated,
+                    duration_ms: payload.duration_ms,
+                    summary_output: payload.output_preview,
+                    modified_files: payload.modified_files,
+                    completed_at: new Date().toISOString(),
+                  }
+                : s,
+            ),
+          };
+        });
+        void listGoalSubagents(payload.goal_id)
+          .then((fresh) => {
+            if (!cancelled) {
+              setSubagentsByGoal((prev) => ({
+                ...prev,
+                [payload.goal_id]: fresh,
+              }));
+            }
+          })
+          .catch(() => {});
+        return;
+      }
       setLiveStreamBlocksByGoal((prev) => ({
         ...prev,
         [payload.goal_id]: applyLiveToolEvent(
@@ -3735,6 +3845,18 @@ export default function App() {
             resolvingApproval={Boolean(
               activeGoalId && resolvingApprovalGoalIds[activeGoalId],
             )}
+            subagents={activeGoalId ? (subagentsByGoal[activeGoalId] ?? []) : []}
+            onCancelSubagent={async (subagentId) => {
+              await cancelSubagent(subagentId);
+              if (activeGoalId) {
+                setSubagentsByGoal((prev) => ({
+                  ...prev,
+                  [activeGoalId]: (prev[activeGoalId] ?? []).map((s) =>
+                    s.id === subagentId ? { ...s, status: "cancelled" } : s,
+                  ),
+                }));
+              }
+            }}
             bundleSyncNonce={
               activeGoalId ? (bundleSyncNonceByGoal[activeGoalId] ?? 0) : 0
             }

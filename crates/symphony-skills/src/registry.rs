@@ -97,8 +97,11 @@ pub struct ToolFilter {
     pub read_only: bool,
     /// When `false`, outbound web tool (`web`) is hidden.
     pub allow_web_tools: bool,
-    /// When `false`, orchestration tools (`symphony_status`) are hidden.
+    /// When `false`, orchestration tools (`symphony_status`, `subagent`) are hidden.
     pub allow_orchestration: bool,
+    /// When `false`, the `subagent` tool is hidden (e.g. inside depth-1 child subagents
+    /// or when no subagent runner is attached).
+    pub allow_subagents: bool,
     /// Optional explicit set of permitted [`ToolPermission`] capabilities.
     /// When `None`, the allowed set is derived from `read_only` and `allow_web_tools`.
     pub allowed_permissions: Option<Vec<ToolPermission>>,
@@ -160,6 +163,7 @@ impl ToolRegistry {
             read_only: read_only_only,
             allow_web_tools: false,
             allow_orchestration: true,
+            allow_subagents: true,
             allowed_permissions: None,
         })
     }
@@ -190,6 +194,9 @@ impl ToolRegistry {
                     return false;
                 }
                 if !filter.allow_orchestration && t.category == ToolCategory::Orchestration {
+                    return false;
+                }
+                if !filter.allow_subagents && t.name == "subagent" {
                     return false;
                 }
                 t.has_required_permissions(&effective_permissions)
@@ -354,6 +361,8 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
             obj.insert("source".to_string(), Value::String("mdn".to_string()));
             ("web".to_string(), Value::Object(obj))
         }
+        "spawn_subagent" | "invoke_subagent" => with_forced_action("subagent", "spawn"),
+        "cancel_subagent" | "stop_subagent" => with_forced_action("subagent", "cancel"),
         "packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi" => {
             let mut obj = arguments.as_object().cloned().unwrap_or_default();
             obj.insert("action".to_string(), Value::String("search".to_string()));
@@ -783,6 +792,54 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "include_offline": { "type": "boolean", "description": "For 'mesh': include paired offline devices (default true)." },
                     "include_all_workspaces": { "type": "boolean", "description": "For 'workspace': list other registered workspaces (default true)." }
+                }
+            }),
+            permissions: vec![ToolPermission::Read],
+            read_only: true,
+            requires_code_exec: false,
+            enabled: true,
+            mcp_server: None,
+            custom_tool_path: None,
+        },
+        ToolDefinition {
+            name: "subagent".into(),
+            description: "Spawn an asynchronous background subagent to complete a scoped task in parallel, or cancel a running subagent. Returns immediately with a subagent_id and notifies you automatically when it finishes. Emit multiple 'spawn' calls in one turn to fan out work; avoid assigning overlapping files to parallel 'write' subagents.".into(),
+            category: ToolCategory::Orchestration,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["spawn", "cancel"],
+                        "description": "Operation to perform (default 'spawn')."
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "For 'spawn': clear, self-contained task description and expected deliverable."
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "For 'spawn': short 1-3 word kebab-case label (e.g. 'codebase-researcher', 'test-writer')."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["read_only", "write"],
+                        "description": "For 'spawn': capability scope (default 'read_only'; 'write' is only permitted in Agent mode)."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model override (used for cloud model selection or local hint)."
+                    },
+                    "max_turns": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 25,
+                        "description": "Optional turn budget for the subagent (default 15, max 25)."
+                    },
+                    "subagent_id": {
+                        "type": "string",
+                        "description": "For 'cancel': the subagent_id returned by 'spawn'."
+                    }
                 }
             }),
             permissions: vec![ToolPermission::Read],

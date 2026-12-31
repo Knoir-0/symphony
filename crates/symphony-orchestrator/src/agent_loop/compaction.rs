@@ -866,6 +866,7 @@ mod tests {
             background_tool_grace_ms: Some(0),
             trust_profile_override: None,
             approval_timeout_secs: Some(0),
+        subagent_options: Default::default(),
         }
     }
 
@@ -968,6 +969,7 @@ mod tests {
                 mcp_manager: None,
                 mesh_status_port: None,
                 approval_waiter: None,
+            subagent_runner: None,
                 cancel_token: None,
             },
             |ev| events.push(ev),
@@ -1116,6 +1118,7 @@ mod tests {
                 mcp_manager: None,
                 mesh_status_port: None,
                 approval_waiter: None,
+            subagent_runner: None,
                 cancel_token: None,
             },
             |_| {},

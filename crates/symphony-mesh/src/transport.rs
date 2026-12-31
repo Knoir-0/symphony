@@ -343,6 +343,37 @@ pub enum RemoteAgentChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentStarted {
+        subagent_id: String,
+        role: String,
+        task: String,
+        mode: symphony_core::domain::SubagentMode,
+        route_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
+    SubagentProgress {
+        subagent_id: String,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_args_summary: Option<String>,
+        duration_ms: u64,
+    },
+    SubagentCompleted {
+        subagent_id: String,
+        role: String,
+        success: bool,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        tokens_generated: u32,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
     Done {
         response: Box<symphony_inference::ChatTurnResponse>,
         #[serde(default)]
@@ -414,6 +445,40 @@ pub enum MeshLiveChatEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentStarted {
+        goal_id: Uuid,
+        subagent_id: String,
+        role: String,
+        task: String,
+        mode: symphony_core::domain::SubagentMode,
+        route_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
+    SubagentProgress {
+        goal_id: Uuid,
+        subagent_id: String,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_args_summary: Option<String>,
+        duration_ms: u64,
+    },
+    SubagentCompleted {
+        goal_id: Uuid,
+        subagent_id: String,
+        role: String,
+        success: bool,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        tokens_generated: u32,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
     BundleSynced {
         goal_id: Uuid,
     },
@@ -440,6 +505,9 @@ impl MeshLiveChatEvent {
             | Self::ToolEnd { goal_id, .. }
             | Self::ToolBackgrounded { goal_id, .. }
             | Self::BackgroundJobCompleted { goal_id, .. }
+            | Self::SubagentStarted { goal_id, .. }
+            | Self::SubagentProgress { goal_id, .. }
+            | Self::SubagentCompleted { goal_id, .. }
             | Self::BundleSynced { goal_id }
             | Self::ReadStateUpdated { goal_id, .. }
             | Self::TurnFinished { goal_id, .. } => *goal_id,

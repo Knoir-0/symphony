@@ -260,6 +260,28 @@ pub async fn list_permission_approvals(
 }
 
 #[tauri::command]
+pub async fn list_goal_subagents(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<symphony_core::domain::SubagentRun>, String> {
+    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.runtime()
+        .store()
+        .list_subagent_runs(parsed)
+        .map_err(|e| log_cmd_err("symphony_app::subagents", e))
+}
+
+#[tauri::command]
+pub async fn cancel_subagent(
+    subagent_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let mesh = state.ensure_embedded_mesh().await?;
+    Ok(mesh.cancel_subagent(&subagent_id))
+}
+
+#[tauri::command]
 pub async fn list_pending_approval_goal_ids(
     state: State<'_, AppCoreState>,
 ) -> Result<Vec<String>, String> {

@@ -105,6 +105,39 @@ pub enum ChatToolEventPayload {
         output_preview: String,
         modified_files: Vec<String>,
     },
+    SubagentStarted {
+        goal_id: String,
+        subagent_id: String,
+        role: String,
+        task: String,
+        mode: symphony_core::domain::SubagentMode,
+        route_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
+    SubagentProgress {
+        goal_id: String,
+        subagent_id: String,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_args_summary: Option<String>,
+        duration_ms: u64,
+    },
+    SubagentCompleted {
+        goal_id: String,
+        subagent_id: String,
+        role: String,
+        success: bool,
+        status: symphony_core::domain::SubagentStatus,
+        turns_used: u32,
+        tokens_generated: u32,
+        duration_ms: u64,
+        output_preview: String,
+        modified_files: Vec<String>,
+    },
 }
 
 pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent) {
@@ -267,6 +300,78 @@ pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent)
                     job_id,
                     tool_name,
                     success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                },
+            );
+        }
+        MeshLiveChatEvent::SubagentStarted {
+            goal_id,
+            subagent_id,
+            role,
+            task,
+            mode,
+            route_label,
+            model_id,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SubagentStarted {
+                    goal_id: goal_id.to_string(),
+                    subagent_id,
+                    role,
+                    task,
+                    mode,
+                    route_label,
+                    model_id,
+                },
+            );
+        }
+        MeshLiveChatEvent::SubagentProgress {
+            goal_id,
+            subagent_id,
+            status,
+            turns_used,
+            active_tool,
+            active_args_summary,
+            duration_ms,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SubagentProgress {
+                    goal_id: goal_id.to_string(),
+                    subagent_id,
+                    status,
+                    turns_used,
+                    active_tool,
+                    active_args_summary,
+                    duration_ms,
+                },
+            );
+        }
+        MeshLiveChatEvent::SubagentCompleted {
+            goal_id,
+            subagent_id,
+            role,
+            success,
+            status,
+            turns_used,
+            tokens_generated,
+            duration_ms,
+            output_preview,
+            modified_files,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SubagentCompleted {
+                    goal_id: goal_id.to_string(),
+                    subagent_id,
+                    role,
+                    success,
+                    status,
+                    turns_used,
+                    tokens_generated,
                     duration_ms,
                     output_preview,
                     modified_files,

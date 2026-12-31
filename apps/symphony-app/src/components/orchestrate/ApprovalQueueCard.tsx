@@ -152,6 +152,11 @@ export function ApprovalQueueCard({
           <span className="text-xs font-semibold text-zinc-100 truncate">
             Approval required
           </span>
+          {current.subagent_role && (
+            <span className="inline-flex items-center rounded-md border border-violet-400/35 bg-violet-500/15 px-1.5 py-0.5 text-[0.625rem] font-mono text-violet-200 shrink-0">
+              Subagent · {current.subagent_role}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {pending.length > 1 && (

@@ -1507,6 +1507,8 @@ pub struct GoalDetailBundle {
     pub permission_approvals: Vec<crate::permissions::PermissionApproval>,
     #[serde(default)]
     pub checkpoints: Vec<ChangeCheckpoint>,
+    #[serde(default)]
+    pub subagents: Vec<SubagentRun>,
 }
 
 /// Hardware compatibility badge displayed in the Models Library (PLAN.md §8.3).
@@ -2299,4 +2301,70 @@ pub struct UndoCheckpointResult {
     #[serde(default)]
     pub conflicts: Vec<UndoConflictEntry>,
     pub message: String,
+}
+
+/// Execution capability mode granted to a spawned subagent (always parent-bounded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentMode {
+    ReadOnly,
+    Write,
+}
+
+impl SubagentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Write => "write",
+        }
+    }
+}
+
+/// Lifecycle state of a background subagent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    Running,
+    PausedApproval,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// Single nested tool-call trace step recorded inside a [`SubagentRun`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentToolStep {
+    pub tool_name: String,
+    pub args_summary: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// Persisted and live-streamed execution record for a subagent spawned within a parent goal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubagentRun {
+    pub id: String,
+    pub parent_goal_id: Uuid,
+    pub role: String,
+    pub task: String,
+    pub mode: SubagentMode,
+    pub route_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    pub status: SubagentStatus,
+    pub turns_used: u32,
+    pub tokens_generated: u32,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_output: Option<String>,
+    #[serde(default)]
+    pub modified_files: Vec<String>,
+    #[serde(default)]
+    pub trace: Vec<SubagentToolStep>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<DateTime<Utc>>,
 }

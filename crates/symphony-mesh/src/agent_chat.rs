@@ -81,7 +81,7 @@ impl Drop for SseOwnedGoalGuard {
     }
 }
 
-fn emit_agent_event(
+pub(crate) fn emit_agent_event(
     mesh: &MeshManager,
     goal_id: Uuid,
     evt: RemoteAgentChatSseEvent,
@@ -160,6 +160,60 @@ fn emit_agent_event(
             job_id: job_id.clone(),
             tool_name: tool_name.clone(),
             success: *success,
+            duration_ms: *duration_ms,
+            output_preview: output_preview.clone(),
+            modified_files: modified_files.clone(),
+        }),
+        RemoteAgentChatSseEvent::SubagentStarted {
+            subagent_id,
+            role,
+            task,
+            mode,
+            route_label,
+            model_id,
+        } => Some(MeshLiveChatEvent::SubagentStarted {
+            goal_id,
+            subagent_id: subagent_id.clone(),
+            role: role.clone(),
+            task: task.clone(),
+            mode: *mode,
+            route_label: route_label.clone(),
+            model_id: model_id.clone(),
+        }),
+        RemoteAgentChatSseEvent::SubagentProgress {
+            subagent_id,
+            status,
+            turns_used,
+            active_tool,
+            active_args_summary,
+            duration_ms,
+        } => Some(MeshLiveChatEvent::SubagentProgress {
+            goal_id,
+            subagent_id: subagent_id.clone(),
+            status: *status,
+            turns_used: *turns_used,
+            active_tool: active_tool.clone(),
+            active_args_summary: active_args_summary.clone(),
+            duration_ms: *duration_ms,
+        }),
+        RemoteAgentChatSseEvent::SubagentCompleted {
+            subagent_id,
+            role,
+            success,
+            status,
+            turns_used,
+            tokens_generated,
+            duration_ms,
+            output_preview,
+            modified_files,
+        } => Some(MeshLiveChatEvent::SubagentCompleted {
+            goal_id,
+            subagent_id: subagent_id.clone(),
+            role: role.clone(),
+            success: *success,
+            status: *status,
+            turns_used: *turns_used,
+            tokens_generated: *tokens_generated,
             duration_ms: *duration_ms,
             output_preview: output_preview.clone(),
             modified_files: modified_files.clone(),
@@ -488,15 +542,16 @@ fn flatten_agent_messages_for_compat(messages: &[AgentChatMessage]) -> Vec<ChatM
     out
 }
 
-struct RoutedChatLlmAdapter {
-    mesh: MeshManager,
-    goal_id: Uuid,
-    route: InferenceRoute,
-    model_id_hint: Option<String>,
-    thinking_level: Option<ThinkingLevel>,
-    cancel_token: CancellationToken,
-    tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
-    last_responder: Arc<Mutex<Option<(String, String)>>>,
+pub(crate) struct RoutedChatLlmAdapter {
+    pub(crate) mesh: MeshManager,
+    pub(crate) goal_id: Uuid,
+    pub(crate) route: InferenceRoute,
+    pub(crate) model_id_hint: Option<String>,
+    pub(crate) thinking_level: Option<ThinkingLevel>,
+    pub(crate) cancel_token: CancellationToken,
+    pub(crate) tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
+    pub(crate) emit_deltas: bool,
+    pub(crate) last_responder: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl AgentLlmPort for RoutedChatLlmAdapter {
@@ -513,6 +568,7 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                     let mesh_delta = self.mesh.clone();
                     let goal_delta = self.goal_id;
                     let tx_delta = self.tx.clone();
+                    let emit_deltas = self.emit_deltas;
                     let xml_filter = Arc::new(Mutex::new(XmlToolCallStreamFilter::new()));
                     let xml_filter_cb = Arc::clone(&xml_filter);
                     let out = rt
@@ -524,6 +580,9 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                                 .with_thinking(self.thinking_level)
                                 .with_cancel(Some(self.cancel_token.clone())),
                             move |delta| {
+                                if !emit_deltas {
+                                    return;
+                                }
                                 let filtered = xml_filter_cb
                                     .lock()
                                     .map(|mut f| f.push(delta))
@@ -540,16 +599,18 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                             },
                         )
                         .await?;
-                    if let Ok(mut f) = xml_filter.lock() {
-                        let tail = f.flush();
-                        if !tail.is_empty() {
-                            emit_agent_event(
-                                &self.mesh,
-                                self.goal_id,
-                                RemoteAgentChatSseEvent::Delta { delta: tail },
-                                self.tx.as_ref(),
-                                true,
-                            );
+                    if self.emit_deltas {
+                        if let Ok(mut f) = xml_filter.lock() {
+                            let tail = f.flush();
+                            if !tail.is_empty() {
+                                emit_agent_event(
+                                    &self.mesh,
+                                    self.goal_id,
+                                    RemoteAgentChatSseEvent::Delta { delta: tail },
+                                    self.tx.as_ref(),
+                                    true,
+                                );
+                            }
                         }
                     }
                     let _ = rt
@@ -569,7 +630,7 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                         messages,
                         openai_tools,
                         self.thinking_level,
-                        true,
+                        self.emit_deltas,
                     )
                     .await
                 }
@@ -586,7 +647,7 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                             messages,
                             openai_tools,
                             self.thinking_level,
-                            true,
+                            self.emit_deltas,
                         )
                         .await?;
                     out.model_id =
@@ -601,6 +662,7 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                     let mesh_delta = self.mesh.clone();
                     let goal_delta = self.goal_id;
                     let tx_delta = self.tx.clone();
+                    let emit_deltas = self.emit_deltas;
                     let out = rt
                         .stream_external_provider_chat(
                             provider_id,
@@ -611,7 +673,7 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                                 .with_thinking(self.thinking_level)
                                 .with_cancel(Some(self.cancel_token.clone())),
                             move |delta| {
-                                if !delta.is_empty() {
+                                if emit_deltas && !delta.is_empty() {
                                     emit_agent_event(
                                         &mesh_delta,
                                         goal_delta,
@@ -1220,6 +1282,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         thinking_level,
         cancel_token: cancel_token.clone(),
         tx: tx.clone(),
+        emit_deltas: true,
         last_responder: Arc::clone(&last_responder),
     };
 
@@ -1348,6 +1411,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         background_tool_grace_ms: None,
         trust_profile_override,
         approval_timeout_secs,
+        subagent_options: symphony_orchestrator::SubagentLoopOptions::default(),
     };
 
     let sys_prompt = if read_only {
@@ -1412,6 +1476,24 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let created_checkpoint_ids: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
 
     let mesh_status_port: Arc<dyn MeshStatusPort> = Arc::new(mesh.orchestrator());
+    let subagent_runner: Arc<dyn symphony_orchestrator::SubagentRunnerPort> =
+        Arc::new(crate::subagent_runner::MeshSubagentRunner {
+            mesh: mesh.clone(),
+            parent_route: route.clone(),
+            workspace: workspace.clone(),
+            exec_port: Arc::clone(&exec_port),
+            tool_registry: registry.clone(),
+            skill_catalog: catalog.clone(),
+            mcp_manager: mcp.clone(),
+            mesh_status_port: Arc::clone(&mesh_status_port),
+            approval_waiter: Arc::clone(&approval_waiter),
+            context_length: active_context_length,
+            model_tier: active_model_tier,
+            trust_profile_override,
+            approval_timeout_secs,
+            sse_tx: tx.clone(),
+            peer_claims: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+        });
     let loop_res = run_agent_loop(
         &loop_cfg,
         &sys_prompt,
@@ -1426,6 +1508,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             mcp_manager: Some(mcp),
             mesh_status_port: Some(mesh_status_port),
             approval_waiter: Some(approval_waiter),
+            subagent_runner: Some(subagent_runner),
             cancel_token: Some(cancel_token.clone()),
         },
         move |ev| {
@@ -1517,7 +1600,10 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     output_preview,
                     modified_files,
                 }),
-                AgentLoopEvent::ApprovalRequired { .. } => None,
+                AgentLoopEvent::ApprovalRequired { .. }
+                | AgentLoopEvent::SubagentStarted { .. }
+                | AgentLoopEvent::SubagentProgress { .. }
+                | AgentLoopEvent::SubagentCompleted { .. } => None,
             };
             if let Some(sse_evt) = mapped {
                 emit_agent_event(&mesh_for_sync, goal_id, sse_evt, tx_ev.as_ref(), true);

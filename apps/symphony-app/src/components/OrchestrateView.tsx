@@ -71,6 +71,7 @@ import {
   type GoalQuestionAnswerInput,
   type PermissionApproval,
   type PermissionApprovalStatus,
+  type SubagentRun,
 } from "../types";
 import { formatBytes, listChangeCheckpoints } from "../api";
 import type { ChangeCheckpoint } from "../types";
@@ -133,6 +134,7 @@ import {
 } from "./orchestrate/SlashCommandMenu";
 import { QuestionQueueCard } from "./orchestrate/QuestionQueueCard";
 import { ApprovalQueueCard } from "./orchestrate/ApprovalQueueCard";
+import { SubagentActivityCard } from "./orchestrate/SubagentActivityCard";
 import { TurnDotRail } from "./orchestrate/TurnDotRail";
 import { InlineConfirm } from "./ui/InlineConfirm";
 
@@ -222,6 +224,8 @@ export interface OrchestrateViewProps {
   answeringQuestions: boolean;
   pendingApprovals: PermissionApproval[];
   resolvingApproval: boolean;
+  subagents?: SubagentRun[];
+  onCancelSubagent?: (subagentId: string) => void | Promise<void>;
   bundleSyncNonce?: number;
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
@@ -346,6 +350,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     answeringQuestions,
     pendingApprovals,
     resolvingApproval,
+    subagents = [],
+    onCancelSubagent,
     bundleSyncNonce = 0,
     isGenerating,
     generatingGoalIds,
@@ -2659,6 +2665,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onSelect={handleSelectSlashOption}
               />
             </div>
+            {subagents.length > 0 && (
+              <SubagentActivityCard
+                subagents={subagents}
+                onCancel={onCancelSubagent}
+              />
+            )}
             {pendingApprovals.length > 0 && (
               <ApprovalQueueCard
                 approvals={pendingApprovals}

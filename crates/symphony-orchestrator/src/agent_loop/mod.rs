@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::domain::{
     ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget, RegisteredWorkspace,
-    ThermalStatus,
+    SubagentMode, SubagentStatus, ThermalStatus,
 };
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision,
@@ -146,6 +146,91 @@ pub enum AgentLoopEvent {
     ApprovalRequired {
         approval: PermissionApproval,
     },
+    SubagentStarted {
+        subagent_id: String,
+        role: String,
+        task: String,
+        mode: SubagentMode,
+        route_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
+    SubagentProgress {
+        subagent_id: String,
+        status: SubagentStatus,
+        turns_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_args_summary: Option<String>,
+        duration_ms: u64,
+    },
+    SubagentCompleted {
+        subagent_id: String,
+        role: String,
+        success: bool,
+        status: SubagentStatus,
+        turns_used: u32,
+        tokens_generated: u32,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
+}
+
+/// Default maximum nesting depth for spawned subagents (`1` = no recursive sub-subagents).
+pub const DEFAULT_MAX_SUBAGENT_DEPTH: u8 = 1;
+/// Default maximum concurrently running subagents per parent session.
+pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
+/// Default turn budget for a spawned subagent.
+pub const DEFAULT_SUBAGENT_MAX_TURNS: usize = 15;
+/// Hard upper bound on a subagent's `max_turns` parameter.
+pub const HARD_CAP_SUBAGENT_MAX_TURNS: usize = 25;
+
+/// Subagent depth, concurrency, and identity settings for an [`AgentLoopConfig`].
+#[derive(Debug, Clone)]
+pub struct SubagentLoopOptions {
+    pub depth: u8,
+    pub max_depth: u8,
+    pub max_concurrent: usize,
+    /// Present only when this loop is itself a spawned subagent (`(subagent_id, role)`).
+    pub identity: Option<(String, String)>,
+}
+
+impl Default for SubagentLoopOptions {
+    fn default() -> Self {
+        Self {
+            depth: 0,
+            max_depth: DEFAULT_MAX_SUBAGENT_DEPTH,
+            max_concurrent: DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+            identity: None,
+        }
+    }
+}
+
+/// Normalized spawn request handed to [`SubagentRunnerPort::spawn_subagent`].
+#[derive(Debug, Clone)]
+pub struct SubagentSpawnRequest {
+    pub subagent_id: String,
+    pub parent_goal_id: Uuid,
+    pub role: String,
+    pub task: String,
+    pub mode: SubagentMode,
+    pub model_override: Option<String>,
+    pub max_turns: usize,
+    pub depth: u8,
+}
+
+/// Port enabling a parent ReAct agent loop to spawn asynchronous background subagents
+/// without coupling `symphony-orchestrator` to `symphony-mesh` routing internals.
+pub trait SubagentRunnerPort: Send + Sync {
+    fn spawn_subagent(
+        &self,
+        req: SubagentSpawnRequest,
+        cancel_token: CancellationToken,
+        on_event: Arc<dyn Fn(AgentLoopEvent) + Send + Sync>,
+    ) -> BoxFuture<'static, ToolExecutionOutput>;
 }
 
 /// Configuration for a multi-turn ReAct agent loop execution.
@@ -183,6 +268,8 @@ pub struct AgentLoopConfig {
     /// `None` waits indefinitely; `Some(0)` disables interactive prompts (auto-deny immediately);
     /// `Some(n)` pauses up to `n` seconds then auto-denies so the agent can adapt.
     pub approval_timeout_secs: Option<u64>,
+    /// Depth, concurrency cap, and optional child identity for subagent execution.
+    pub subagent_options: SubagentLoopOptions,
 }
 
 /// Default grace period before long-running tools detach to a background job.
@@ -303,6 +390,7 @@ pub struct AgentLoopContext<'a> {
     pub mcp_manager: Option<&'a McpClientManager>,
     pub mesh_status_port: Option<Arc<dyn MeshStatusPort>>,
     pub approval_waiter: Option<Arc<dyn ApprovalWaiterPort>>,
+    pub subagent_runner: Option<Arc<dyn SubagentRunnerPort>>,
     pub cancel_token: Option<CancellationToken>,
 }
 
@@ -333,9 +421,15 @@ where
         mcp_manager,
         mesh_status_port,
         approval_waiter,
+        subagent_runner,
         cancel_token,
     } = ctx;
     let cancel_token = cancel_token.unwrap_or_default();
+    let (subagent_ev_tx, mut subagent_ev_rx) =
+        tokio::sync::mpsc::unbounded_channel::<AgentLoopEvent>();
+    let subagent_ev_cb: Arc<dyn Fn(AgentLoopEvent) + Send + Sync> = Arc::new(move |ev| {
+        let _ = subagent_ev_tx.send(ev);
+    });
 
     // Keep `messages[0]` strictly cache-stable across user turns: static skill index and
     // static tool/background/orchestration rules. Volatile per-turn context (workspace
@@ -347,10 +441,13 @@ where
         tool_dispatch::build_session_permission_policy(config, store);
 
     let is_android_hosted = config.workspace.is_android_hosted();
+    let allow_subagents = subagent_runner.is_some()
+        && config.subagent_options.depth < config.subagent_options.max_depth;
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         read_only: config.read_only,
         allow_web_tools: config.allow_web_tools,
-        allow_orchestration: mesh_status_port.is_some(),
+        allow_orchestration: mesh_status_port.is_some() || allow_subagents,
+        allow_subagents,
         allowed_permissions: None,
     });
     if is_android_hosted || symphony_exec::is_saf_tree_uri(&config.workspace.root_path) {
@@ -399,6 +496,12 @@ where
     if allowed_tool_names.contains("web") {
         enriched_system.push_str(
             "\n\nWeb Access: Use `web` (`search` or `fetch`) when you need up-to-date docs, package versions, or unfamiliar errors beyond the local workspace.",
+        );
+    }
+
+    if allowed_tool_names.contains("subagent") {
+        enriched_system.push_str(
+            "\n\nSubagents: Use `subagent` (`action: \"spawn\"`) to delegate scoped independent tasks asynchronously (defaults to `read_only`; `write` is available in Agent mode). Emit multiple `subagent` calls in one turn to run them in parallel across idle mesh peers or cloud routes, then continue other work or finish your turn to wait automatically for their results. Never assign overlapping files to parallel `write` subagents.",
         );
     }
 
@@ -701,7 +804,10 @@ where
             break;
         }
 
-        // Deliver any background jobs that finished before the next LLM turn.
+        // Deliver any background jobs and live subagent events before the next LLM turn.
+        while let Ok(ev) = subagent_ev_rx.try_recv() {
+            on_event(ev);
+        }
         job_manager.drain_completed_into_messages(
             config,
             store,
@@ -923,6 +1029,7 @@ where
                         store,
                         &mut modified_files,
                         &mut tool_calls_executed,
+                        &mut subagent_ev_rx,
                         &mut on_event,
                     ) => notices,
                 };
@@ -1090,6 +1197,16 @@ where
                                         summary: summary.clone(),
                                         reason: eval.reason.clone(),
                                         suggested_rule: eval.suggested_rule.clone(),
+                                        subagent_id: config
+                                            .subagent_options
+                                            .identity
+                                            .as_ref()
+                                            .map(|(id, _)| id.clone()),
+                                        subagent_role: config
+                                            .subagent_options
+                                            .identity
+                                            .as_ref()
+                                            .map(|(_, role)| role.clone()),
                                     },
                                 ) {
                                     Ok(approval) => {
@@ -1246,6 +1363,206 @@ where
                             }));
                             continue;
                         }
+                    }
+
+                    // Always-asynchronous subagent spawn / cancel handler.
+                    if canon_name == "subagent" {
+                        let action = canon_args
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("spawn")
+                            .trim();
+                        if action == "cancel" {
+                            let target_id = canon_args
+                                .get("subagent_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            let out = if target_id.is_empty() {
+                                ToolExecutionOutput::err(
+                                    "subagent",
+                                    "missing required 'subagent_id' for action 'cancel'",
+                                    0,
+                                )
+                            } else if job_manager.cancel_job(target_id) {
+                                ToolExecutionOutput::ok(
+                                    "subagent",
+                                    json!({ "status": "cancelled", "subagent_id": target_id })
+                                        .to_string(),
+                                    0,
+                                )
+                            } else {
+                                ToolExecutionOutput::err(
+                                    "subagent",
+                                    format!("no active subagent found with id '{target_id}'"),
+                                    0,
+                                )
+                            };
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                            continue;
+                        }
+
+                        if action != "spawn" {
+                            let out = ToolExecutionOutput::err(
+                                "subagent",
+                                format!("unsupported subagent action '{action}'; expected 'spawn' or 'cancel'"),
+                                0,
+                            );
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                            continue;
+                        }
+
+                        let Some(runner) = subagent_runner.as_ref() else {
+                            let out = ToolExecutionOutput::err(
+                                "subagent",
+                                "subagent execution is not enabled in this session",
+                                0,
+                            );
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                            continue;
+                        };
+
+                        if config.subagent_options.depth >= config.subagent_options.max_depth {
+                            let out = ToolExecutionOutput::err(
+                                "subagent",
+                                format!(
+                                    "maximum subagent nesting depth ({}) reached",
+                                    config.subagent_options.max_depth
+                                ),
+                                0,
+                            );
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                            continue;
+                        }
+
+                        let task = canon_args
+                            .get("task")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if task.is_empty() {
+                            let out = ToolExecutionOutput::err(
+                                "subagent",
+                                "missing required non-empty 'task' for subagent spawn",
+                                0,
+                            );
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                            continue;
+                        }
+
+                        let mode_raw = canon_args
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("read_only")
+                            .trim();
+                        let mode = match mode_raw {
+                            "read_only" | "" => SubagentMode::ReadOnly,
+                            "write" => {
+                                if config.read_only {
+                                    let out = ToolExecutionOutput::err(
+                                        "subagent",
+                                        "cannot spawn a 'write' subagent while parent session is in read-only Plan mode; use mode='read_only'",
+                                        0,
+                                    );
+                                    batch_futs.push(Box::pin(async move {
+                                        BatchCallOutcome::Finished(out)
+                                    }));
+                                    continue;
+                                }
+                                SubagentMode::Write
+                            }
+                            other => {
+                                let out = ToolExecutionOutput::err(
+                                    "subagent",
+                                    format!("invalid subagent mode '{other}'; expected 'read_only' or 'write'"),
+                                    0,
+                                );
+                                batch_futs.push(Box::pin(async move {
+                                    BatchCallOutcome::Finished(out)
+                                }));
+                                continue;
+                            }
+                        };
+
+                        if job_manager.active_subagent_count()
+                            >= config.subagent_options.max_concurrent
+                        {
+                            let out = ToolExecutionOutput::err(
+                                "subagent",
+                                format!(
+                                    "concurrency limit reached ({} active subagents); wait for a running subagent to finish or cancel one first",
+                                    config.subagent_options.max_concurrent
+                                ),
+                                0,
+                            );
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                            continue;
+                        }
+
+                        let role = canon_args
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("subagent")
+                            .to_string();
+                        let model_override = canon_args
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let max_turns_req = canon_args
+                            .get("max_turns")
+                            .and_then(Value::as_u64)
+                            .map(|v| (v as usize).clamp(1, HARD_CAP_SUBAGENT_MAX_TURNS))
+                            .unwrap_or(DEFAULT_SUBAGENT_MAX_TURNS);
+
+                        let subagent_id = format!("sa-{}", &Uuid::new_v4().to_string()[..8]);
+                        let child_cancel = cancel_token.child_token();
+                        let req = SubagentSpawnRequest {
+                            subagent_id: subagent_id.clone(),
+                            parent_goal_id: config.goal_id,
+                            role: role.clone(),
+                            task,
+                            mode,
+                            model_override,
+                            max_turns: max_turns_req,
+                            depth: config.subagent_options.depth.saturating_add(1),
+                        };
+                        let fut = runner.spawn_subagent(
+                            req,
+                            child_cancel.clone(),
+                            Arc::clone(&subagent_ev_cb),
+                        );
+                        job_manager.start_subagent_task(
+                            subagent_id.clone(),
+                            args_json,
+                            child_cancel,
+                            fut,
+                        );
+                        let receipt = ToolExecutionOutput::ok(
+                            "subagent",
+                            json!({
+                                "status": "started",
+                                "subagent_id": subagent_id,
+                                "role": role,
+                                "mode": mode.as_str(),
+                                "note": "Running asynchronously in the background. You will be notified automatically when it finishes."
+                            })
+                            .to_string(),
+                            0,
+                        );
+                        batch_futs
+                            .push(Box::pin(async move { BatchCallOutcome::Finished(receipt) }));
+                        continue;
                     }
 
                     // Non-backgroundable concurrent-safe read tool (symphony_status, memory, or exec_port read).
@@ -2015,6 +2332,9 @@ where
             "Aborted when parent agent turn ended."
         };
         job_manager.abort_all_and_record(abort_reason, config, store, &mut on_event);
+    }
+    while let Ok(ev) = subagent_ev_rx.try_recv() {
+        on_event(ev);
     }
 
     // Capture the final assistant turn before UI-only `questions` block extraction so the

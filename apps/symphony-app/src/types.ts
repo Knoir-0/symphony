@@ -666,6 +666,39 @@ export type ChatToolEventPayload =
       duration_ms: number;
       output_preview: string;
       modified_files: string[];
+    }
+  | {
+      kind: "subagent_started";
+      goal_id: string;
+      subagent_id: string;
+      role: string;
+      task: string;
+      mode: SubagentMode;
+      route_label: string;
+      model_id?: string | null;
+    }
+  | {
+      kind: "subagent_progress";
+      goal_id: string;
+      subagent_id: string;
+      status: SubagentStatus;
+      turns_used: number;
+      active_tool?: string | null;
+      active_args_summary?: string | null;
+      duration_ms: number;
+    }
+  | {
+      kind: "subagent_completed";
+      goal_id: string;
+      subagent_id: string;
+      role: string;
+      success: boolean;
+      status: SubagentStatus;
+      turns_used: number;
+      tokens_generated: number;
+      duration_ms: number;
+      output_preview: string;
+      modified_files: string[];
     };
 
 export interface LiveToolCallItem {
@@ -1085,7 +1118,7 @@ export type WebAction = "search" | "fetch";
 
 export type MemoryAction = "recall" | "save" | "delete";
 
-export type OrchestrationAction = "status" | "manage_goal";
+export type OrchestrationAction = "status" | "manage_goal" | "subagent";
 
 export type PermissionMatcher =
   | { kind: "file"; actions: FileAction[]; glob: string }
@@ -1143,6 +1176,43 @@ export interface PermissionApproval {
   status: PermissionApprovalStatus;
   created_at: string;
   resolved_at?: string | null;
+  subagent_id?: string | null;
+  subagent_role?: string | null;
+}
+
+export type SubagentMode = "read_only" | "write";
+export type SubagentStatus =
+  | "running"
+  | "paused_approval"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface SubagentToolStep {
+  tool_name: string;
+  args_summary: string;
+  status: string;
+  duration_ms?: number | null;
+}
+
+export interface SubagentRun {
+  id: string;
+  parent_goal_id: string;
+  role: string;
+  task: string;
+  mode: SubagentMode;
+  route_label: string;
+  node_id?: string | null;
+  model_id?: string | null;
+  status: SubagentStatus;
+  turns_used: number;
+  tokens_generated: number;
+  duration_ms: number;
+  summary_output?: string | null;
+  modified_files: string[];
+  trace: SubagentToolStep[];
+  created_at: string;
+  completed_at?: string | null;
 }
 
 export type CheckpointStatus = "active" | "partially_reverted" | "reverted";

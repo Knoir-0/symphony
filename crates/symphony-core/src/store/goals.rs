@@ -711,6 +711,7 @@ impl SymphonyStore {
         let questions = self.list_questions_for_goal(goal_id)?;
         let permission_approvals = self.list_permission_approvals(goal_id)?;
         let checkpoints = self.list_change_checkpoints_for_goal(goal_id)?;
+        let subagents = self.list_subagent_runs(goal_id)?;
         Ok(Some(GoalDetailBundle {
             goal,
             workspace,
@@ -723,6 +724,7 @@ impl SymphonyStore {
             questions,
             permission_approvals,
             checkpoints,
+            subagents,
         }))
     }
 
@@ -1247,6 +1249,10 @@ impl SymphonyStore {
             let _ = super::checkpoints::upsert_change_checkpoint_in_tx(&tx, cp)?;
         }
 
+        for sa in &bundle.subagents {
+            super::subagents::upsert_subagent_run_conn(&tx, sa)?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -1517,6 +1523,8 @@ mod tests {
                         actions: vec![crate::permissions::WebAction::Fetch],
                         domain_glob: Some("docs.rs".into()),
                     }),
+                    subagent_id: None,
+                    subagent_role: None,
                 },
             )
             .unwrap();

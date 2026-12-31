@@ -10,6 +10,7 @@ use symphony_exec::ToolExecutionOutput;
 use symphony_inference::{AgentChatMessage, ToolCallRequest};
 use symphony_skills::McpClientManager;
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::engine::WorkspaceExecPort;
 
@@ -25,7 +26,7 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> boo
     let (canon_name, canon_args) =
         symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     match canon_name.as_str() {
-        "files" | "memories" | "web" | "symphony_status" => true,
+        "files" | "memories" | "web" | "symphony_status" | "subagent" => true,
         "file" | "memory" => matches!(
             canon_args.get("action").and_then(Value::as_str),
             Some("read")
@@ -187,6 +188,7 @@ pub(super) enum ManagedJob {
         args_json: String,
         started_at: Instant,
         handle: tokio::task::JoinHandle<()>,
+        cancel_token: Option<CancellationToken>,
     },
     Completed,
     Cancelled,
@@ -264,9 +266,70 @@ impl BackgroundJobManager {
                 args_json: detached.args_json,
                 started_at: detached.started_at,
                 handle: detached.handle,
+                cancel_token: None,
             },
         );
         job_id
+    }
+
+    /// Launches an always-asynchronous subagent task immediately (no synchronous grace wait)
+    /// and registers its child [`CancellationToken`] for individual or cascaded cancellation.
+    pub(super) fn start_subagent_task(
+        &mut self,
+        subagent_id: String,
+        args_json: String,
+        cancel_token: CancellationToken,
+        fut: Pin<Box<dyn Future<Output = ToolExecutionOutput> + Send + 'static>>,
+    ) {
+        let completed_tx = self.completed_tx.clone();
+        let job_id_clone = subagent_id.clone();
+        let args_json_for_task = args_json.clone();
+        let handle = tokio::spawn(async move {
+            let output = fut.await;
+            let _ = completed_tx.send(CompletedBackgroundJob {
+                job_id: job_id_clone,
+                tool_name: "subagent".to_string(),
+                args_json: args_json_for_task,
+                output,
+            });
+        });
+        self.jobs.insert(
+            subagent_id,
+            ManagedJob::Running {
+                tool_name: "subagent".to_string(),
+                args_json,
+                started_at: Instant::now(),
+                handle,
+                cancel_token: Some(cancel_token),
+            },
+        );
+    }
+
+    /// Returns the number of currently running subagent tasks.
+    pub(super) fn active_subagent_count(&self) -> usize {
+        self.jobs
+            .values()
+            .filter(|j| matches!(j, ManagedJob::Running { tool_name, .. } if tool_name == "subagent"))
+            .count()
+    }
+
+    /// Cancels a single running background job/subagent by ID. Returns `true` if it was active.
+    pub(super) fn cancel_job(&mut self, job_id: &str) -> bool {
+        if let Some(ManagedJob::Running {
+            cancel_token,
+            handle,
+            ..
+        }) = self.jobs.remove(job_id)
+        {
+            if let Some(tok) = cancel_token {
+                tok.cancel();
+            }
+            handle.abort();
+            self.jobs.insert(job_id.to_string(), ManagedJob::Cancelled);
+            true
+        } else {
+            false
+        }
     }
 
     /// Aborts any still-running background jobs and records a terminal `tool_invocations` row and
@@ -293,8 +356,12 @@ impl BackgroundJobManager {
                 args_json,
                 started_at,
                 handle,
+                cancel_token,
             }) = self.jobs.remove(&job_id)
             {
+                if let Some(tok) = cancel_token {
+                    tok.cancel();
+                }
                 handle.abort();
                 let elapsed_ms = started_at.elapsed().as_millis() as u64;
                 let _ = store.record_tool_invocation(
@@ -393,10 +460,17 @@ impl BackgroundJobManager {
         output: &ToolExecutionOutput,
     ) -> String {
         let status = if output.success { "ok" } else { "error" };
-        format!(
-            "[Background Job Completed: {job_id} (`{tool_name}`, {status}, {}ms)]\n{}",
-            output.duration_ms, output.output
-        )
+        if tool_name == "subagent" {
+            format!(
+                "[Subagent Completed: {job_id} ({status}, {}ms)]\n{}",
+                output.duration_ms, output.output
+            )
+        } else {
+            format!(
+                "[Background Job Completed: {job_id} (`{tool_name}`, {status}, {}ms)]\n{}",
+                output.duration_ms, output.output
+            )
+        }
     }
 
     pub(super) fn drain_completed_into_messages<F>(
@@ -437,11 +511,15 @@ impl BackgroundJobManager {
         store: &SymphonyStore,
         modified_files: &mut Vec<String>,
         tool_calls_executed: &mut usize,
+        subagent_ev_rx: &mut mpsc::UnboundedReceiver<AgentLoopEvent>,
         on_event: &mut F,
     ) -> Vec<String>
     where
         F: FnMut(AgentLoopEvent) + Send,
     {
+        while let Ok(ev) = subagent_ev_rx.try_recv() {
+            on_event(ev);
+        }
         let mut notices = Vec::new();
         while let Ok(completed) = self.completed_rx.try_recv() {
             if let Some((job_id, tool_name, output)) = self.apply_completed(
@@ -462,35 +540,48 @@ impl BackgroundJobManager {
             if !self.has_running_jobs() {
                 break;
             }
-            match self.completed_rx.recv().await {
-                Some(completed) => {
-                    if let Some((job_id, tool_name, output)) = self.apply_completed(
-                        completed,
-                        config,
-                        store,
-                        modified_files,
-                        tool_calls_executed,
-                        on_event,
-                    ) {
-                        notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
-                        // Drain any other jobs that completed around the same instant.
-                        while let Ok(more) = self.completed_rx.try_recv() {
-                            if let Some((id2, name2, out2)) = self.apply_completed(
-                                more,
-                                config,
-                                store,
-                                modified_files,
-                                tool_calls_executed,
-                                on_event,
-                            ) {
-                                notices.push(Self::format_completed_notice(&id2, &name2, &out2));
-                            }
-                        }
-                        break;
+            tokio::select! {
+                ev = subagent_ev_rx.recv() => {
+                    if let Some(ev) = ev {
+                        on_event(ev);
                     }
                 }
-                None => break,
+                res = self.completed_rx.recv() => match res {
+                    Some(completed) => {
+                        while let Ok(ev) = subagent_ev_rx.try_recv() {
+                            on_event(ev);
+                        }
+                        if let Some((job_id, tool_name, output)) = self.apply_completed(
+                            completed,
+                            config,
+                            store,
+                            modified_files,
+                            tool_calls_executed,
+                            on_event,
+                        ) {
+                            notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
+                            // Drain any other jobs that completed around the same instant.
+                            while let Ok(more) = self.completed_rx.try_recv() {
+                                if let Some((id2, name2, out2)) = self.apply_completed(
+                                    more,
+                                    config,
+                                    store,
+                                    modified_files,
+                                    tool_calls_executed,
+                                    on_event,
+                                ) {
+                                    notices.push(Self::format_completed_notice(&id2, &name2, &out2));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    None => break,
+                }
             }
+        }
+        while let Ok(ev) = subagent_ev_rx.try_recv() {
+            on_event(ev);
         }
         notices
     }
@@ -499,7 +590,15 @@ impl BackgroundJobManager {
 impl Drop for BackgroundJobManager {
     fn drop(&mut self) {
         for job in self.jobs.values() {
-            if let ManagedJob::Running { handle, .. } = job {
+            if let ManagedJob::Running {
+                handle,
+                cancel_token,
+                ..
+            } = job
+            {
+                if let Some(tok) = cancel_token {
+                    tok.cancel();
+                }
                 handle.abort();
             }
         }

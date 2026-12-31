@@ -2338,6 +2338,8 @@ async fn permission_approval_remote_resolution_and_question_dismissal_sync_acros
                     actions: vec![symphony_core::permissions::WebAction::Fetch],
                     domain_glob: Some("docs.rs".into()),
                 }),
+                subagent_id: None,
+                subagent_role: None,
             },
         )
         .unwrap();

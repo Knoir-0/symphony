@@ -3,6 +3,7 @@ import type {
   GoalQuestion,
   GoalQuestionAnswerInput,
   RegisteredWorkspace,
+  SubagentRun,
 } from "../types";
 import { isTauriRuntime } from "./core";
 import { FALLBACK_STATUS } from "./mocks";
@@ -78,5 +79,17 @@ export async function answerGoalQuestions(
 export async function dismissGoalQuestions(goalId: string): Promise<number> {
   if (!isTauriRuntime()) return 0;
   return invoke<number>("dismiss_goal_questions", { goalId });
+}
+
+export async function listGoalSubagents(
+  goalId: string,
+): Promise<SubagentRun[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<SubagentRun[]>("list_goal_subagents", { goalId });
+}
+
+export async function cancelSubagent(subagentId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("cancel_subagent", { subagentId });
 }
 

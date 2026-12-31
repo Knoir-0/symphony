@@ -5,7 +5,7 @@ use std::time::Instant;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{SearcherBuilder, Sink, SinkContext, SinkMatch};
 use serde_json::{json, Value};
-use symphony_core::domain::NodeCapability;
+use symphony_core::domain::{NodeCapability, SubagentStatus};
 use symphony_core::permissions::{
     FileAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
     PermissionApprovalStatus, PermissionDecision, PermissionPolicy, PermissionRule,
@@ -89,12 +89,32 @@ where
                         summary: summary.clone(),
                         reason: eval.reason.clone(),
                         suggested_rule: eval.suggested_rule.clone(),
+                        subagent_id: config
+                            .subagent_options
+                            .identity
+                            .as_ref()
+                            .map(|(id, _)| id.clone()),
+                        subagent_role: config
+                            .subagent_options
+                            .identity
+                            .as_ref()
+                            .map(|(_, role)| role.clone()),
                     },
                 ) {
                     Ok(approval) => {
                         let approval_id = approval.id;
                         if let Some(waiter) = approval_waiter {
                             let waiter_fut = waiter.register_waiter(approval_id);
+                            if let Some((sa_id, _)) = config.subagent_options.identity.as_ref() {
+                                on_event(AgentLoopEvent::SubagentProgress {
+                                    subagent_id: sa_id.clone(),
+                                    status: SubagentStatus::PausedApproval,
+                                    turns_used: 0,
+                                    active_tool: Some(canon_name.clone()),
+                                    active_args_summary: Some(summary.clone()),
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                });
+                            }
                             on_event(AgentLoopEvent::ApprovalRequired { approval });
                             let resolution = if let Some(timeout_secs) =
                                 config.approval_timeout_secs
@@ -129,6 +149,18 @@ where
                                     | PermissionApprovalStatus::ApprovedSession
                                     | PermissionApprovalStatus::ApprovedWorkspace,
                                 ) => {
+                                    if let Some((sa_id, _)) =
+                                        config.subagent_options.identity.as_ref()
+                                    {
+                                        on_event(AgentLoopEvent::SubagentProgress {
+                                            subagent_id: sa_id.clone(),
+                                            status: SubagentStatus::Running,
+                                            turns_used: 0,
+                                            active_tool: Some(canon_name.clone()),
+                                            active_args_summary: Some(summary.clone()),
+                                            duration_ms: started.elapsed().as_millis() as u64,
+                                        });
+                                    }
                                     *approval_resolved = true;
                                     // Fall through to execute the approved tool call transparently.
                                 }
@@ -846,6 +878,9 @@ pub(super) fn evaluate_tool_call(
         }
         "symphony_status" => policy.evaluate(&ToolInvocation::Orchestration {
             action: OrchestrationAction::Status,
+        }),
+        "subagent" => policy.evaluate(&ToolInvocation::Orchestration {
+            action: OrchestrationAction::Subagent,
         }),
         "compact" => symphony_core::permissions::PolicyEvaluation {
             decision: PermissionDecision::Allow,

@@ -8,6 +8,7 @@ mod permissions;
 mod providers;
 mod skills;
 pub use skills::{memory_path_matches_prefix, normalize_memory_path, normalize_memory_prefix};
+mod subagents;
 mod tasks;
 mod workspaces;
 

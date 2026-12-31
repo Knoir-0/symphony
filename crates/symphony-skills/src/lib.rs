@@ -140,11 +140,24 @@ mod tests {
             read_only: false,
             allow_web_tools: true,
             allow_orchestration: false,
+            allow_subagents: true,
             allowed_permissions: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web"));
         assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
+        assert!(!opted_in.iter().any(|t| t.name == "subagent"));
         assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
+
+        // Depth-1 child subagent filter hides `subagent` while keeping `symphony_status`.
+        let child_filter = reg.tools_for_filter(&ToolFilter {
+            read_only: false,
+            allow_web_tools: false,
+            allow_orchestration: true,
+            allow_subagents: false,
+            allowed_permissions: None,
+        });
+        assert!(child_filter.iter().any(|t| t.name == "symphony_status"));
+        assert!(!child_filter.iter().any(|t| t.name == "subagent"));
 
         // Plan/read-only mode exposes read-only context tools, not mutating goal lifecycle tools.
         assert!(plan_tools.iter().any(|t| t.name == "symphony_status"));
@@ -571,6 +584,7 @@ mod tests {
             read_only: false,
             allow_web_tools: false,
             allow_orchestration: true,
+            allow_subagents: true,
             allowed_permissions: Some(vec![ToolPermission::Read]),
         });
         assert!(strict_read.iter().any(|t| t.name == "file"));
@@ -585,6 +599,7 @@ mod tests {
             read_only: false,
             allow_web_tools: false,
             allow_orchestration: true,
+            allow_subagents: true,
             allowed_permissions: Some(vec![
                 ToolPermission::Read,
                 ToolPermission::Write,

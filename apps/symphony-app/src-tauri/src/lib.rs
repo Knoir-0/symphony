@@ -588,6 +588,8 @@ pub fn run() {
             commands::goals::upsert_permission_rule,
             commands::goals::delete_permission_rule,
             commands::goals::list_permission_approvals,
+            commands::goals::list_goal_subagents,
+            commands::goals::cancel_subagent,
             commands::goals::list_pending_approval_goal_ids,
             commands::goals::resolve_permission_approval,
             commands::goals::get_trust_profile,

@@ -190,6 +190,7 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -214,6 +215,7 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| events.push(ev),
@@ -316,6 +318,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -339,6 +342,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -489,6 +493,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(DelayedReadExecPort);
@@ -514,6 +519,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -701,6 +707,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         background_tool_grace_ms: Some(30),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowTestExecPort);
@@ -728,6 +735,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| match ev {
@@ -915,6 +923,7 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(VariableDelayExecPort);
@@ -940,6 +949,7 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -1142,6 +1152,7 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(TwoJobExecPort);
     let llm = BgPreserveLlm {
@@ -1166,6 +1177,7 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -1315,6 +1327,7 @@ async fn mutating_tool_clears_duplicate_detection() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let llm = EditRereadLlm {
@@ -1345,6 +1358,7 @@ async fn mutating_tool_clears_duplicate_detection() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -1543,6 +1557,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let llm = OrchestrationTestLlm {
@@ -1567,6 +1582,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
             mcp_manager: None,
             mesh_status_port: Some(mesh_status_port),
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -1719,6 +1735,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let cancel_token = CancellationToken::new();
@@ -1749,6 +1766,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: Some(cancel_token),
         },
         |ev| events.push(ev),
@@ -1854,6 +1872,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         background_tool_grace_ms: Some(100),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowBgExecPort);
@@ -1878,6 +1897,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| events.push(ev),
@@ -1987,6 +2007,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2011,6 +2032,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -2145,6 +2167,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
         background_tool_grace_ms: Some(50),
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2171,6 +2194,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
             mcp_manager: None,
             mesh_status_port: Some(mesh_status_port),
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -2267,6 +2291,7 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2292,6 +2317,7 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| {
@@ -2400,6 +2426,7 @@ async fn truncated_empty_think_turn_exits_with_visible_notice() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2423,6 +2450,7 @@ async fn truncated_empty_think_turn_exits_with_visible_notice() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -2590,6 +2618,7 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let res = run_agent_loop(
@@ -2606,6 +2635,7 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -2811,6 +2841,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let llm1 = WorkspaceMemoryMockLlm {
@@ -2832,6 +2863,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -2862,6 +2894,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -2984,6 +3017,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let tool_lists = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3007,6 +3041,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -3113,6 +3148,7 @@ async fn progressive_disclosure_skill_loading_indexes_without_eager_injection_an
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let llm = InspectAndLoadSkillLlm {
@@ -3136,6 +3172,7 @@ async fn progressive_disclosure_skill_loading_indexes_without_eager_injection_an
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| match ev {
@@ -3241,6 +3278,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
     let mut snapshot1 = None;
     let _ = run_agent_loop(
@@ -3257,6 +3295,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| {
@@ -3306,6 +3345,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| {
@@ -3415,6 +3455,7 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
     let llm = DisabledSkillMockLlm {
         turn: AtomicUsize::new(0),
@@ -3437,6 +3478,7 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| {
@@ -3553,6 +3595,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let systems = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3576,6 +3619,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -3609,6 +3653,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -3704,6 +3749,7 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let result = run_agent_loop(
@@ -3720,6 +3766,7 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -3866,6 +3913,7 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -3895,6 +3943,7 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: Some(waiter_ok),
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -3932,6 +3981,7 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: Some(waiter_deny),
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -4019,6 +4069,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -4044,6 +4095,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| {
@@ -4096,6 +4148,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -4309,6 +4362,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_command_mcp_and_
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let result = run_agent_loop(
@@ -4325,6 +4379,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_command_mcp_and_
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -4444,6 +4499,7 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let res1 = run_agent_loop(
@@ -4460,6 +4516,7 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -4482,6 +4539,7 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -4961,6 +5019,7 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let res = run_agent_loop(
@@ -4977,6 +5036,7 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5087,6 +5147,7 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     // Turn 1 gets cancelled mid-stream after executing `file(read snake.js)`.
@@ -5104,6 +5165,7 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: Some(cancel_turn1),
         },
         |_| {},
@@ -5141,6 +5203,7 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5224,6 +5287,7 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     // Enabled: system prompt includes Workspace Memory guidance.
@@ -5246,6 +5310,7 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5314,6 +5379,7 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5397,6 +5463,7 @@ Follow the workspace security audit checklist.
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     let mut events_turn1 = Vec::new();
@@ -5414,6 +5481,7 @@ Follow the workspace security audit checklist.
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| events_turn1.push(ev),
@@ -5463,6 +5531,7 @@ Follow the workspace security audit checklist.
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| events_turn2.push(ev),
@@ -5498,6 +5567,7 @@ Follow the workspace security audit checklist.
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| events_turn3.push(ev),
@@ -5583,6 +5653,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
 
     // 1. Enabled (`allow_web_tools: true` and `web` enabled in registry) -> includes guidance.
@@ -5605,6 +5676,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5638,6 +5710,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5670,6 +5743,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5807,6 +5881,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
         background_tool_grace_ms: None,
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::Strict),
         approval_timeout_secs: Some(0),
+        subagent_options: Default::default(),
     };
     let strict_llm = WebCallOnceLlm {
         turn: AtomicUsize::new(0),
@@ -5826,6 +5901,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5865,6 +5941,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5890,6 +5967,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -5979,6 +6057,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
         background_tool_grace_ms: Some(4_000),
         trust_profile_override: Some(TrustProfile::Strict),
         approval_timeout_secs: None,
+        subagent_options: Default::default(),
     };
     let strict_llm = RunCommandOnceLlm {
         turn: AtomicUsize::new(0),
@@ -5998,6 +6077,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |_| {},
@@ -6045,6 +6125,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| match ev {
@@ -6094,6 +6175,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
             mcp_manager: None,
             mesh_status_port: None,
             approval_waiter: None,
+            subagent_runner: None,
             cancel_token: None,
         },
         |ev| {
@@ -6119,4 +6201,259 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
         saw_denied,
         "expected bash -c to be hard-denied even in Trusted"
     );
+}
+
+#[tokio::test]
+async fn subagent_parallel_fanout_reactive_wakeup_and_mode_bounds() {
+    use std::sync::atomic::AtomicUsize;
+    use symphony_core::domain::{SubagentMode, SubagentStatus};
+
+    struct MockSubagentRunner {
+        spawned: Arc<AtomicUsize>,
+    }
+
+    impl SubagentRunnerPort for MockSubagentRunner {
+        fn spawn_subagent(
+            &self,
+            req: SubagentSpawnRequest,
+            _cancel_token: CancellationToken,
+            on_event: Arc<dyn Fn(AgentLoopEvent) + Send + Sync>,
+        ) -> BoxFuture<'static, ToolExecutionOutput> {
+            self.spawned.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                on_event(AgentLoopEvent::SubagentStarted {
+                    subagent_id: req.subagent_id.clone(),
+                    role: req.role.clone(),
+                    task: req.task.clone(),
+                    mode: req.mode,
+                    route_label: "Local".into(),
+                    model_id: Some("mock-model".into()),
+                });
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                let mut out = ToolExecutionOutput::ok(
+                    "subagent",
+                    format!("Completed {} ({})", req.role, req.task),
+                    25,
+                );
+                if req.mode == SubagentMode::Write {
+                    out.modified_files.push("src/lib.rs".into());
+                }
+                on_event(AgentLoopEvent::SubagentCompleted {
+                    subagent_id: req.subagent_id.clone(),
+                    role: req.role.clone(),
+                    success: true,
+                    status: SubagentStatus::Succeeded,
+                    turns_used: 2,
+                    tokens_generated: 42,
+                    duration_ms: 25,
+                    output_preview: out.output.clone(),
+                    modified_files: out.modified_files.clone(),
+                });
+                out
+            })
+        }
+    }
+
+    struct FanoutParentLlm {
+        turn: AtomicUsize,
+    }
+
+    impl AgentLlmPort for FanoutParentLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let t = self.turn.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                match t {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Spawning two parallel subagents.".into(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "c1".into(),
+                                name: "subagent".into(),
+                                arguments: json!({
+                                    "role": "auditor",
+                                    "task": "audit tls",
+                                    "mode": "read_only"
+                                }),
+                                thought_signature: None,
+                            },
+                            ToolCallRequest {
+                                id: "c2".into(),
+                                name: "subagent".into(),
+                                arguments: json!({
+                                    "role": "writer",
+                                    "task": "add tests",
+                                    "mode": "write"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
+                        tokens_generated: 20,
+                        prompt_tokens: None,
+                        cached_prompt_tokens: None,
+                        prefill_ms: None,
+                        tok_per_sec: 50.0,
+                        model_id: "mock-model".into(),
+                        truncated: false,
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "Waiting for subagents.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 5,
+                        prompt_tokens: None,
+                        cached_prompt_tokens: None,
+                        prefill_ms: None,
+                        tok_per_sec: 50.0,
+                        model_id: "mock-model".into(),
+                        truncated: false,
+                    }),
+                    _ => {
+                        let saw_notice = messages.iter().any(|m| {
+                            m.content.as_deref().is_some_and(|c| {
+                                c.contains("[Subagent Completed:") && c.contains("Completed")
+                            })
+                        });
+                        Ok(ToolChatCompletionOutput {
+                            content: if saw_notice {
+                                "Synthesized both subagent reports.".into()
+                            } else {
+                                "Missing subagent completion notice.".into()
+                            },
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            prompt_tokens: None,
+                            cached_prompt_tokens: None,
+                            prefill_ms: None,
+                            tok_per_sec: 50.0,
+                            model_id: "mock-model".into(),
+                            truncated: false,
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", tmp.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Subagent Fanout", "Do work", None)
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(tmp.path()));
+    let spawned = Arc::new(AtomicUsize::new(0));
+    let runner: Arc<dyn SubagentRunnerPort> = Arc::new(MockSubagentRunner {
+        spawned: Arc::clone(&spawned),
+    });
+
+    let cfg = AgentLoopConfig {
+        max_turns: Some(6),
+        context_length: Some(32_768),
+        model_tier: Some(ModelTier::Large),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: tmp.path().to_string_lossy().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        background_tool_grace_ms: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::Trusted),
+        approval_timeout_secs: Some(5),
+        subagent_options: SubagentLoopOptions::default(),
+    };
+
+    let llm = FanoutParentLlm {
+        turn: AtomicUsize::new(0),
+    };
+    let mut started_count = 0usize;
+    let mut completed_count = 0usize;
+    let res = run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "Run parallel subagents",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            mesh_status_port: None,
+            approval_waiter: None,
+            subagent_runner: Some(Arc::clone(&runner)),
+            cancel_token: None,
+        },
+        |ev| match ev {
+            AgentLoopEvent::SubagentStarted { .. } => started_count += 1,
+            AgentLoopEvent::SubagentCompleted { .. } => completed_count += 1,
+            _ => {}
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(spawned.load(Ordering::SeqCst), 2);
+    assert_eq!(started_count, 2);
+    assert_eq!(completed_count, 2);
+    assert_eq!(res.final_content, "Synthesized both subagent reports.");
+    assert!(
+        res.modified_files.contains(&"src/lib.rs".to_string()),
+        "expected write subagent modified_files to propagate to parent"
+    );
+
+    // Plan mode (read_only=true) must reject mode="write" subagents.
+    let plan_cfg = AgentLoopConfig {
+        read_only: true,
+        ..cfg
+    };
+    let plan_llm = FanoutParentLlm {
+        turn: AtomicUsize::new(0),
+    };
+    let mut saw_write_rejected = false;
+    run_agent_loop(
+        &plan_cfg,
+        "Base prompt.",
+        "Try write subagent in plan mode",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &plan_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            mesh_status_port: None,
+            approval_waiter: None,
+            subagent_runner: Some(runner),
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::ToolEnd {
+                tool_name,
+                success,
+                output_preview,
+                ..
+            } = ev
+            {
+                if tool_name == "subagent"
+                    && !success
+                    && output_preview.contains("read-only Plan mode")
+                {
+                    saw_write_rejected = true;
+                }
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(saw_write_rejected, "expected Plan mode to reject write subagent");
 }
