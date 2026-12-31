@@ -9,6 +9,7 @@ import type {
 interface ApprovalQueueCardProps {
   approvals: PermissionApproval[];
   busy?: boolean;
+  hasRunningSiblingSubagents?: boolean;
   onResolve: (
     approval: PermissionApproval,
     status: PermissionApprovalStatus,
@@ -93,6 +94,7 @@ function formatApprovalDetail(approval: PermissionApproval): string {
 export function ApprovalQueueCard({
   approvals,
   busy = false,
+  hasRunningSiblingSubagents = false,
   onResolve,
 }: ApprovalQueueCardProps) {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
@@ -159,6 +161,11 @@ export function ApprovalQueueCard({
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {current.subagent_role && hasRunningSiblingSubagents && (
+            <span className="hidden sm:inline text-[0.6875rem] font-mono text-zinc-400">
+              Paused · sibling still running
+            </span>
+          )}
           {pending.length > 1 && (
             <span className="text-[0.6875rem] font-mono text-zinc-400 tabular-nums">
               1 of {pending.length}

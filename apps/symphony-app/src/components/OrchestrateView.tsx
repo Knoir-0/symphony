@@ -2246,6 +2246,55 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {(() => {
+                const runningSubagents = subagents.filter(
+                  (s) => s.status === "running",
+                ).length;
+                const pausedSubagents = subagents.filter(
+                  (s) => s.status === "paused_approval",
+                ).length;
+                const succeededSubagents = subagents.filter(
+                  (s) => s.status === "succeeded",
+                ).length;
+                if (runningSubagents > 0 || pausedSubagents > 0) {
+                  const isPaused = pausedSubagents > 0;
+                  const label =
+                    runningSubagents > 0 && pausedSubagents > 0
+                      ? `${runningSubagents} running · ${pausedSubagents} awaiting approval`
+                      : pausedSubagents > 0
+                        ? `${pausedSubagents} awaiting approval`
+                        : `${runningSubagents} ${runningSubagents === 1 ? "subagent" : "subagents"} running`;
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-mono font-medium ${
+                        isPaused
+                          ? "border-amber-400/40 bg-amber-500/15 text-amber-200"
+                          : "border-violet-400/40 bg-violet-500/15 text-violet-200"
+                      }`}
+                    >
+                      <StatusDot
+                        tone={isPaused ? "amber" : "violet"}
+                        pulse
+                      />
+                      <span>{label}</span>
+                    </span>
+                  );
+                }
+                if (succeededSubagents > 0) {
+                  return (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 text-[0.6875rem] font-mono font-medium">
+                      <StatusDot tone="emerald" />
+                      <span>
+                        {succeededSubagents}{" "}
+                        {succeededSubagents === 1 ? "subagent" : "subagents"}{" "}
+                        completed
+                      </span>
+                    </span>
+                  );
+                }
+                return null;
+              })()}
+
               {isServingRemoteCompute && (
                 <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border border-violet-400/40 bg-violet-500/15 text-violet-200 text-xs font-medium">
                   <StatusDot tone="violet" pulse />
@@ -2495,6 +2544,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             </div>
                           );
                         })}
+                        {!isGenerating && isLastEntry && subagents.length > 0 && (
+                          <SubagentActivityCard
+                            subagents={subagents}
+                            onCancel={onCancelSubagent}
+                          />
+                        )}
                         {(() => {
                           if (!activeGoalId || goalCheckpoints.length === 0) {
                             return null;
@@ -2631,6 +2686,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           )}
                         </>
                       )}
+                      {subagents.length > 0 && (
+                        <SubagentActivityCard
+                          subagents={subagents}
+                          onCancel={onCancelSubagent}
+                        />
+                      )}
                     </div>
                   )}
                 </div>
@@ -2665,16 +2726,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onSelect={handleSelectSlashOption}
               />
             </div>
-            {subagents.length > 0 && (
-              <SubagentActivityCard
-                subagents={subagents}
-                onCancel={onCancelSubagent}
-              />
-            )}
             {pendingApprovals.length > 0 && (
               <ApprovalQueueCard
                 approvals={pendingApprovals}
                 busy={resolvingApproval}
+                hasRunningSiblingSubagents={subagents.some(
+                  (s) => s.status === "running",
+                )}
                 onResolve={onResolveApproval}
               />
             )}
