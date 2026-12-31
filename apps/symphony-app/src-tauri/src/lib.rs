@@ -1,7 +1,6 @@
 pub mod android_bridge;
 mod commands;
 pub mod events;
-pub mod notifications;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,11 +35,10 @@ pub use crate::commands::system::FoundationStatusDto;
 use crate::events::emit_mesh_live_chat_event;
 pub use crate::events::{
     ChatDeltaEventPayload, ChatStateEventPayload, ChatTitleUpdatedEventPayload,
-    ChatToolEventPayload, NotificationNavigatePayload, NotificationsUpdatedPayload,
-    PermissionsUpdatedPayload, RuntimeConnectionMode, WorkspaceMemoriesUpdatedPayload,
-    AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT, CHAT_STATE_EVENT, CHAT_TITLE_UPDATED_EVENT,
-    CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT, NOTIFICATIONS_UPDATED_EVENT,
-    NOTIFICATION_NAVIGATE_EVENT, PERMISSIONS_UPDATED_EVENT, WORKSPACE_MEMORIES_UPDATED_EVENT,
+    ChatToolEventPayload, PermissionsUpdatedPayload, RuntimeConnectionMode,
+    WorkspaceMemoriesUpdatedPayload, AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT, CHAT_STATE_EVENT,
+    CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT, PERMISSIONS_UPDATED_EVENT,
+    WORKSPACE_MEMORIES_UPDATED_EVENT,
 };
 
 pub(crate) struct AppCoreState {
@@ -57,7 +55,6 @@ pub(crate) struct AppCoreState {
     pub(crate) tray_available: AtomicBool,
     pub(crate) live_bridge_attached: AtomicBool,
     pub(crate) automation_bridge_attached: AtomicBool,
-    pub(crate) notification_hub: notifications::NotificationHubState,
 }
 
 impl AppCoreState {
@@ -79,7 +76,6 @@ impl AppCoreState {
             loop {
                 match rx.recv().await {
                     Ok(evt) => {
-                        notifications::on_automation_event(&app_clone, &evt);
                         let _ = app_clone.emit(AUTOMATION_UPDATED_EVENT, evt);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -113,17 +109,12 @@ impl AppCoreState {
         tauri::async_runtime::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(evt) => {
-                        notifications::on_mesh_live_chat_event(&app_clone, &evt);
-                        emit_mesh_live_chat_event(&app_clone, evt);
-                    }
+                    Ok(evt) => emit_mesh_live_chat_event(&app_clone, evt),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
-
-        notifications::attach_notification_streams(app, mesh);
 
         let mut mem_rx = mesh.subscribe_workspace_memory_events();
         let mem_app_clone = app.clone();
@@ -324,7 +315,6 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
         tray_available: AtomicBool::new(false),
         live_bridge_attached: AtomicBool::new(false),
         automation_bridge_attached: AtomicBool::new(false),
-        notification_hub: notifications::NotificationHubState::default(),
     })
 }
 
@@ -388,8 +378,8 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
-        .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
                 let (quitting, has_tray) = window
                     .app_handle()
                     .try_state::<AppCoreState>()
@@ -402,18 +392,9 @@ pub fn run() {
                     .unwrap_or((false, false));
                 if !quitting && has_tray {
                     api.prevent_close();
-                    if let Some(state) = window.app_handle().try_state::<AppCoreState>() {
-                        state.notification_hub.set_window_focused(false);
-                    }
                     let _ = window.hide();
                 }
             }
-            WindowEvent::Focused(focused) => {
-                if let Some(state) = window.app_handle().try_state::<AppCoreState>() {
-                    state.notification_hub.set_window_focused(*focused);
-                }
-            }
-            _ => {}
         });
 
     let app = builder
@@ -426,11 +407,9 @@ pub fn run() {
             let core_state = bootstrap_core_state()
                 .map_err(|e| std::io::Error::other(format!("Symphony init error: {e}")))?;
             app.manage(core_state);
-            notifications::init_platform_notifications(app.handle());
 
             let error_log_handle = app.handle().clone();
             subscribe_global_error_log(move || {
-                notifications::on_error_log_updated(&error_log_handle);
                 let _ = error_log_handle.emit(ERROR_LOG_UPDATED_EVENT, ());
             });
 
@@ -595,20 +574,6 @@ pub fn run() {
             commands::checkpoints::list_change_checkpoints,
             commands::checkpoints::get_checkpoint_file_diff,
             commands::checkpoints::undo_change_checkpoint,
-            commands::notifications::list_notifications,
-            commands::notifications::get_notification_summary,
-            commands::notifications::mark_notification_read,
-            commands::notifications::mark_all_notifications_read,
-            commands::notifications::clear_resolved_notifications,
-            commands::notifications::delete_notification,
-            commands::notifications::get_notification_preferences,
-            commands::notifications::update_notification_preferences,
-            commands::notifications::update_notification_focus_context,
-            commands::notifications::take_pending_notification_navigation,
-            commands::notifications::get_os_notification_permission,
-            commands::notifications::request_os_notification_permission,
-            commands::notifications::open_os_notification_settings,
-            commands::notifications::send_test_notification,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Symphony Tauri application");

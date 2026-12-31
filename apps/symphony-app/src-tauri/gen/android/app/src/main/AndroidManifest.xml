@@ -50,10 +50,6 @@
                 android:value="Zero-cloud local Wi-Fi mTLS agentic mesh coordination and plugged-in screen-off idle LLM inference" />
         </service>
 
-        <receiver
-            android:name=".SymphonyNotificationActionReceiver"
-            android:exported="false" />
-
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

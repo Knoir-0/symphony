@@ -327,17 +327,6 @@ pub(crate) struct CachedAgentTranscript {
     pub(crate) messages: Vec<symphony_inference::AgentChatMessage>,
 }
 
-/// High-signal peer lifecycle transitions emitted by the mesh layer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PeerLifecycleEvent {
-    PeerDisconnected {
-        node_id: NodeId,
-        display_name: String,
-        had_active_work: bool,
-    },
-}
-
 pub struct MeshInner {
     pub(crate) runtime: LocalInferenceRuntime,
     pub(crate) cred_store: MeshCredentialStore,
@@ -368,7 +357,6 @@ pub struct MeshInner {
     pub(crate) live_chat_tx: tokio::sync::broadcast::Sender<MeshLiveChatEvent>,
     pub(crate) workspace_memory_tx: tokio::sync::broadcast::Sender<Uuid>,
     pub(crate) permissions_tx: tokio::sync::broadcast::Sender<Option<Uuid>>,
-    pub(crate) peer_events_tx: tokio::sync::broadcast::Sender<PeerLifecycleEvent>,
     pub(crate) outbound_live_tx: tokio::sync::mpsc::UnboundedSender<MeshLiveChatEvent>,
     pub(crate) mcp_manager: symphony_skills::McpClientManager,
     pub(crate) orchestrator: OnceLock<OrchestratorEngine>,
@@ -784,7 +772,6 @@ impl MeshManager {
         let (live_chat_tx, _) = tokio::sync::broadcast::channel::<MeshLiveChatEvent>(512);
         let (workspace_memory_tx, _) = tokio::sync::broadcast::channel::<Uuid>(128);
         let (permissions_tx, _) = tokio::sync::broadcast::channel::<Option<Uuid>>(128);
-        let (peer_events_tx, _) = tokio::sync::broadcast::channel::<PeerLifecycleEvent>(64);
         let (outbound_live_tx, mut outbound_live_rx) =
             tokio::sync::mpsc::unbounded_channel::<MeshLiveChatEvent>();
 
@@ -812,7 +799,6 @@ impl MeshManager {
             live_chat_tx,
             workspace_memory_tx,
             permissions_tx,
-            peer_events_tx,
             outbound_live_tx,
             mcp_manager,
             orchestrator: OnceLock::new(),
@@ -1058,10 +1044,6 @@ impl MeshManager {
 
     pub fn subscribe_permission_events(&self) -> tokio::sync::broadcast::Receiver<Option<Uuid>> {
         self.inner.permissions_tx.subscribe()
-    }
-
-    pub fn subscribe_peer_events(&self) -> tokio::sync::broadcast::Receiver<PeerLifecycleEvent> {
-        self.inner.peer_events_tx.subscribe()
     }
 
     /// Returns snapshots of all currently active/streaming chat turns across the mesh so a device

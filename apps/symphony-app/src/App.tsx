@@ -13,7 +13,6 @@ import {
   Clock,
   Cpu,
   HardDriveDownload,
-  Inbox,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -37,7 +36,6 @@ import {
   fetchFoundationStatus,
   fetchModelsInventory,
   getExternalProviderPolicy,
-  getNotificationSummary,
   installGlobalErrorLogHandlers,
   isTauriRuntime,
   listActiveChatStreams,
@@ -54,8 +52,6 @@ import {
   listSkills,
   markAllChatsRead,
   markChatRead,
-  onNotificationNavigate,
-  onNotificationsUpdated,
   recordErrorLog,
   resolvePermissionApproval,
   sendChatMessage,
@@ -66,7 +62,6 @@ import {
   subscribeChatTitleUpdates,
   subscribeChatToolEvents,
   subscribeErrorLogUpdates,
-  takePendingNotificationNavigation,
   formatPeerExternalModelId,
   isAnyExternalModelId,
   parseExternalModelId,
@@ -74,7 +69,6 @@ import {
   testExternalProvider,
   testExternalProviderDraft,
   toggleExternalProvider,
-  updateNotificationFocusContext,
   upsertExternalProvider,
 } from "./api";
 import {
@@ -91,8 +85,6 @@ import {
   type FoundationStatus,
   type LiveStreamBlock,
   type ModelsInventorySnapshot,
-  type NotificationDeepLink,
-  type NotificationSummary,
   type PendingAttachment,
   type QueuedPrompt,
   type ToolInvocationRecord,
@@ -110,7 +102,6 @@ import {
 } from "./orchestrateTimeline";
 import { ModelsView } from "./components/ModelsView";
 import { AutomateView } from "./components/AutomateView";
-import { InboxView } from "./components/InboxView";
 import { MeshView } from "./components/MeshView";
 import { SkillsView } from "./components/SkillsView";
 import { PermissionsView } from "./components/PermissionsView";
@@ -169,7 +160,6 @@ import {
 type NavSection =
   | "orchestrate"
   | "automate"
-  | "inbox"
   | "models"
   | "skills"
   | "mesh"
@@ -255,18 +245,9 @@ export default function App() {
     "local" | "external"
   >("local");
   const [settingsInitialSection, setSettingsInitialSection] = useState<
-    "appearance" | "notifications" | "runtime" | "errors" | null
+    "appearance" | "runtime" | null
   >(null);
   const [errorLogCount, setErrorLogCount] = useState<number>(0);
-  const [notificationSummary, setNotificationSummary] =
-    useState<NotificationSummary>({
-      total: 0,
-      unread: 0,
-      pending_actions: 0,
-    });
-  const [windowFocused, setWindowFocused] = useState<boolean>(() =>
-    typeof document === "undefined" ? true : document.hasFocus(),
-  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
   );
@@ -2980,8 +2961,7 @@ export default function App() {
   const hasMobileNavActivity =
     isServingRemoteCompute ||
     hasActiveDownloads ||
-    automationsSummary.running > 0 ||
-    notificationSummary.pending_actions > 0;
+    automationsSummary.running > 0;
   const enabledExternalProvidersCount = externalProviders.filter(
     (p) => p.enabled,
   ).length;
@@ -3010,118 +2990,6 @@ export default function App() {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
     setOrchestrateRailOpen(true);
   }, []);
-
-  const handleNavigateDeepLink = useCallback(
-    (link: NotificationDeepLink) => {
-      setMobileNavOpen(false);
-      switch (link.kind) {
-        case "goal":
-          handleSelectActiveGoal(link.goal_id);
-          setSection("orchestrate");
-          break;
-        case "automation":
-          setSection("automate");
-          break;
-        case "models":
-          setModelsInitialFocus("local");
-          setSection("models");
-          break;
-        case "mesh":
-          setSection("mesh");
-          break;
-        case "error_log":
-          setSettingsInitialSection("errors");
-          setSection("settings");
-          break;
-        case "inbox":
-        default:
-          setSection("inbox");
-          break;
-      }
-    },
-    [handleSelectActiveGoal],
-  );
-
-  useEffect(() => {
-    const onFocus = () => setWindowFocused(true);
-    const onBlur = () => setWindowFocused(false);
-    const onVis = () => setWindowFocused(!document.hidden && document.hasFocus());
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
-  useEffect(() => {
-    void updateNotificationFocusContext({
-      window_focused: windowFocused,
-      active_section: section,
-      active_goal_id: section === "orchestrate" ? activeGoalId : null,
-      active_automation_id: null,
-    }).catch(() => {});
-  }, [activeGoalId, section, windowFocused]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlistenUpdated: (() => void) | null = null;
-    let unlistenNavigate: (() => void) | null = null;
-
-    void getNotificationSummary()
-      .then((sum) => {
-        if (!cancelled) setNotificationSummary(sum);
-      })
-      .catch(() => {});
-
-    void takePendingNotificationNavigation()
-      .then((nav) => {
-        if (!cancelled && nav) {
-          handleNavigateDeepLink(nav.deep_link);
-        }
-      })
-      .catch(() => {});
-
-    void onNotificationsUpdated((payload) => {
-      if (cancelled) return;
-      setNotificationSummary(payload.summary);
-      const latest = payload.latest_toast;
-      if (latest) {
-        const msg = latest.subtitle
-          ? `${latest.title} — ${latest.subtitle}`
-          : latest.title;
-        if (latest.severity === "error") {
-          toast.error(msg);
-        } else if (latest.severity === "warning") {
-          toast.warning(msg);
-        } else if (latest.severity === "success") {
-          toast.success(msg);
-        } else {
-          toast.info(msg);
-        }
-      }
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlistenUpdated = fn;
-    });
-
-    void onNotificationNavigate((payload) => {
-      if (!cancelled) {
-        handleNavigateDeepLink(payload.deep_link);
-      }
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlistenNavigate = fn;
-    });
-
-    return () => {
-      cancelled = true;
-      unlistenUpdated?.();
-      unlistenNavigate?.();
-    };
-  }, [handleNavigateDeepLink, toast]);
 
   const navigateFromMobileDrawer = (next: NavSection) => {
     setSection(next);
@@ -3277,19 +3145,6 @@ export default function App() {
                   : automationsSummary.active > 0
                     ? String(automationsSummary.active)
                     : undefined
-              }
-            />
-            <NavButton
-              active={section === "inbox"}
-              onClick={() => setSection("inbox")}
-              icon={<Inbox className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              label="Inbox"
-              collapsed={sidebarCollapsed}
-              badgePulse={notificationSummary.pending_actions > 0}
-              badge={
-                notificationSummary.unread > 0
-                  ? String(notificationSummary.unread)
-                  : undefined
               }
             />
             <NavButton
@@ -3937,17 +3792,6 @@ export default function App() {
             }
             onSummaryChange={setAutomationsSummary}
           />
-        ) : section === "inbox" ? (
-          <InboxView
-            hasMobileNavActivity={hasMobileNavActivity}
-            onOpenMobileNav={() => setMobileNavOpen(true)}
-            onOpenNotificationSettings={() => {
-              setSettingsInitialSection("notifications");
-              setSection("settings");
-            }}
-            onNavigateDeepLink={handleNavigateDeepLink}
-            onSummaryChange={setNotificationSummary}
-          />
         ) : section === "permissions" ? (
           <PermissionsView
             workspaces={projects}
@@ -4190,19 +4034,6 @@ export default function App() {
                     : automationsSummary.active > 0
                       ? String(automationsSummary.active)
                       : undefined
-                }
-                showChevron
-              />
-              <NavButton
-                active={section === "inbox"}
-                onClick={() => navigateFromMobileDrawer("inbox")}
-                icon={<Inbox className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                label="Inbox"
-                badgePulse={notificationSummary.pending_actions > 0}
-                badge={
-                  notificationSummary.unread > 0
-                    ? String(notificationSummary.unread)
-                    : undefined
                 }
                 showChevron
               />

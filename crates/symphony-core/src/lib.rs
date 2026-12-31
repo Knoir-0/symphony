@@ -6,7 +6,6 @@ pub mod crypto;
 pub mod domain;
 pub mod error;
 pub mod error_log;
-pub mod notifications;
 pub mod permissions;
 pub mod protocol;
 pub mod schedule;
@@ -17,10 +16,6 @@ pub use config::{
 };
 pub use error::{Result, SymphonyError};
 pub use error_log::{ErrorLogEntry, ErrorLogLevel};
-pub use notifications::{
-    NotificationCategory, NotificationDeepLink, NotificationPreferences, NotificationRecord,
-    NotificationResolution, NotificationSeverity, NotificationSummary, NotificationUpsertInput,
-};
 pub use store::{
     memory_path_matches_prefix, normalize_memory_path, normalize_memory_prefix, SymphonyStore,
 };

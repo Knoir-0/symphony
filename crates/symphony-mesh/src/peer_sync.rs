@@ -2154,7 +2154,7 @@ impl MeshManager {
 
         const INBOUND_ALIVE_GRACE_SECS: i64 = 12;
         let now = Utc::now();
-        let mut went_offline: Vec<(NodeId, String)> = Vec::new();
+        let mut went_offline: Vec<NodeId> = Vec::new();
         if let Ok(mut guard) = self.inner.live_peers.write() {
             for pid in &succeeded_peers {
                 if let Some(entry) = guard.get_mut(pid) {
@@ -2189,8 +2189,7 @@ impl MeshManager {
                         }
                         if !recently_announced_inbound {
                             if entry.online {
-                                went_offline
-                                    .push((pid.clone(), entry.manifest.display_name.clone()));
+                                went_offline.push(pid.clone());
                             }
                             entry.online = false;
                             entry.outbound_probe_failing = false;
@@ -2199,38 +2198,11 @@ impl MeshManager {
                 }
             }
         }
-        for (offline_peer, display_name) in went_offline {
-            let had_active_stream = self.inner.active_chat_streams.read().ok().is_some_and(|m| {
-                m.values()
-                    .any(|s| s.origin_node_id == offline_peer.as_str())
-            });
-            let had_active_remote_chat = self
-                .inner
-                .active_remote_chat_peers
-                .lock()
-                .ok()
-                .is_some_and(|m| m.values().any(|p| p == &offline_peer));
-            let had_active_auto = self
-                .inner
-                .remote_active_automation_runs
-                .read()
-                .ok()
-                .is_some_and(|m| m.get(&offline_peer).is_some_and(|v| !v.is_empty()));
-            let had_active_work = had_active_stream || had_active_remote_chat || had_active_auto;
-
+        for offline_peer in went_offline {
             self.inner
                 .reconcile_peer_live_streams(&offline_peer, Vec::new());
             self.inner
                 .reconcile_peer_active_automation_runs(&offline_peer, Vec::new());
-
-            let _ = self
-                .inner
-                .peer_events_tx
-                .send(crate::PeerLifecycleEvent::PeerDisconnected {
-                    node_id: offline_peer,
-                    display_name,
-                    had_active_work,
-                });
         }
 
         Ok(())

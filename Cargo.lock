@@ -3434,8 +3434,6 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
- "bitflags 2.13.2",
- "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -4844,12 +4842,7 @@ name = "symphony-app"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "block2",
- "futures-util",
  "jni",
- "objc2",
- "objc2-foundation",
- "objc2-user-notifications",
  "serde",
  "serde_json",
  "symphony-core",
@@ -4867,7 +4860,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
- "zbus",
 ]
 
 [[package]]
@@ -5599,7 +5591,6 @@ dependencies = [
  "signal-hook-registry",
  "socket2 0.6.5",
  "tokio-macros",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -6868,7 +6859,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
- "tokio",
  "tracing",
  "uds_windows",
  "uuid",

@@ -430,23 +430,6 @@ fn verify_file_sha256_with_progress(
     Ok(())
 }
 
-/// Terminal download lifecycle event emitted for notifications and UI updates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DownloadEvent {
-    Completed {
-        model_id: String,
-        display_name: String,
-        total_bytes: Option<u64>,
-        source_peer: Option<String>,
-    },
-    Failed {
-        model_id: String,
-        display_name: String,
-        error: String,
-    },
-}
-
 /// Manages resumable HTTP Range downloads, cancellation, and mandatory SHA-256 verification.
 #[derive(Clone)]
 pub struct GgufDownloadManager {
@@ -456,7 +439,6 @@ pub struct GgufDownloadManager {
     progress: Arc<Mutex<BTreeMap<String, DownloadProgress>>>,
     cancellations: Arc<Mutex<BTreeMap<String, CancellationToken>>>,
     lan_source: Arc<Mutex<Option<Arc<dyn LanBlobSource>>>>,
-    events_tx: tokio::sync::broadcast::Sender<DownloadEvent>,
 }
 
 impl GgufDownloadManager {
@@ -466,7 +448,6 @@ impl GgufDownloadManager {
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| SymphonyError::Network(e.to_string()))?;
-        let (events_tx, _) = tokio::sync::broadcast::channel(64);
 
         Ok(Self {
             paths,
@@ -475,13 +456,7 @@ impl GgufDownloadManager {
             progress: Arc::new(Mutex::new(BTreeMap::new())),
             cancellations: Arc::new(Mutex::new(BTreeMap::new())),
             lan_source: Arc::new(Mutex::new(None)),
-            events_tx,
         })
-    }
-
-    /// Subscribes to terminal model download events (`Completed` / `Failed`).
-    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<DownloadEvent> {
-        self.events_tx.subscribe()
     }
 
     pub fn set_lan_blob_source(&self, source: Arc<dyn LanBlobSource>) {
@@ -1200,39 +1175,10 @@ impl GgufDownloadManager {
     }
 
     fn update_state(&self, model_id: &str, f: impl FnOnce(&mut DownloadProgress)) {
-        let terminal_event = if let Ok(mut guard) = self.progress.lock() {
+        if let Ok(mut guard) = self.progress.lock() {
             if let Some(entry) = guard.get_mut(model_id) {
-                let prev = entry.state;
                 f(entry);
-                if prev != entry.state {
-                    match entry.state {
-                        DownloadState::Completed => Some(DownloadEvent::Completed {
-                            model_id: entry.model_id.clone(),
-                            display_name: entry.display_name.clone(),
-                            total_bytes: entry.total_bytes.or(Some(entry.bytes_downloaded)),
-                            source_peer: entry.source_peer.clone(),
-                        }),
-                        DownloadState::Failed => Some(DownloadEvent::Failed {
-                            model_id: entry.model_id.clone(),
-                            display_name: entry.display_name.clone(),
-                            error: entry
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "Model download failed".into()),
-                        }),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
             }
-        } else {
-            None
-        };
-        if let Some(evt) = terminal_event {
-            let _ = self.events_tx.send(evt);
         }
     }
 }

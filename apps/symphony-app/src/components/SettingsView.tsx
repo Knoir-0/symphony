@@ -8,7 +8,6 @@ import {
 } from "react";
 import {
   ArrowLeft,
-  Bell,
   ChevronDown,
   ChevronFirst,
   ChevronLast,
@@ -26,7 +25,6 @@ import {
   RotateCcw,
   Scale,
   ScrollText,
-  Send,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -37,13 +35,7 @@ import {
   fetchStorageBreakdown,
   fetchWebSearchConfig,
   formatBytes,
-  getNotificationPreferences,
-  getOsNotificationPermission,
   openExternalUrl,
-  openOsNotificationSettings,
-  requestOsNotificationPermission,
-  sendTestNotification,
-  updateNotificationPreferences,
   updateWebSearchConfig,
 } from "../api";
 import type {
@@ -53,8 +45,6 @@ import type {
   InferenceEngineConfig,
   LlamaServerSource,
   ModelsInventorySnapshot,
-  NotificationPreferences,
-  OsNotificationPermissionDto,
   StorageBreakdown,
   WebSearchConfigStatus,
   WebSearchConfigUpdate,
@@ -69,7 +59,7 @@ import {
 } from "../theme";
 import { ErrorLogView } from "./ErrorLogView";
 import { LicensesView } from "./LicensesView";
-import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
+import { MetaTag, StatusDot } from "./ui/Badge";
 import { Banner } from "./ui/Banner";
 import { CopyButton } from "./ui/CopyableField";
 import { InlineConfirm } from "./ui/InlineConfirm";
@@ -84,7 +74,6 @@ import {
 
 type SettingsSectionId =
   | "appearance"
-  | "notifications"
   | "storage"
   | "runtime"
   | "web_search"
@@ -295,11 +284,6 @@ const SECTION_META: Record<
     subtitle: "Theme, palette, text size, motion & layout",
     icon: Palette,
   },
-  notifications: {
-    label: "Notifications",
-    subtitle: "Per-device OS alerts & categories",
-    icon: Bell,
-  },
   storage: {
     label: "Storage & Data",
     subtitle: "Local disk usage & state directories",
@@ -450,102 +434,6 @@ export function SettingsView({
 
   const [webSearchStatus, setWebSearchStatus] =
     useState<WebSearchConfigStatus | null>(null);
-  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>({
-    enabled: true,
-    approvals_and_questions: true,
-    agent_turns: true,
-    automation_runs: true,
-    automation_failures_only: false,
-    model_downloads: true,
-    mesh_and_runtime_alerts: true,
-  });
-  const [notifPermission, setNotifPermission] =
-    useState<OsNotificationPermissionDto | null>(null);
-  const [notifSaving, setNotifSaving] = useState(false);
-  const [notifTesting, setNotifTesting] = useState(false);
-
-  const loadNotificationSettings = useCallback(async () => {
-    try {
-      const [prefs, perm] = await Promise.all([
-        getNotificationPreferences(),
-        getOsNotificationPermission(),
-      ]);
-      setNotifPrefs(prefs);
-      setNotifPermission(perm);
-    } catch {
-      // ignore transient load failures
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadNotificationSettings();
-  }, [loadNotificationSettings]);
-
-  const handlePatchNotifPrefs = useCallback(
-    async (patch: Partial<NotificationPreferences>) => {
-      const next: NotificationPreferences = { ...notifPrefs, ...patch };
-      setNotifPrefs(next);
-      setNotifSaving(true);
-      try {
-        const saved = await updateNotificationPreferences(next);
-        setNotifPrefs(saved);
-      } catch (err) {
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : "Failed to save notification preferences.",
-        );
-        void loadNotificationSettings();
-      } finally {
-        setNotifSaving(false);
-      }
-    },
-    [loadNotificationSettings, notifPrefs, toast],
-  );
-
-  const handleRequestOsNotifPermission = useCallback(async () => {
-    try {
-      const res = await requestOsNotificationPermission();
-      setNotifPermission(res);
-      if (res.status === "granted") {
-        toast.success("OS notification permission granted.");
-      }
-    } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : "Failed to request notification permission.",
-      );
-    }
-  }, [toast]);
-
-  const handleOpenOsNotifSettings = useCallback(async () => {
-    try {
-      await openOsNotificationSettings();
-    } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : "Unable to open system notification settings.",
-      );
-    }
-  }, [toast]);
-
-  const handleSendTestNotification = useCallback(async () => {
-    setNotifTesting(true);
-    try {
-      await sendTestNotification();
-      toast.success("Test notification sent to Inbox and OS notification center.");
-    } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : "Failed to send test notification.",
-      );
-    } finally {
-      setNotifTesting(false);
-    }
-  }, [toast]);
   const [webSearchLoading, setWebSearchLoading] = useState(false);
   const [webSearchSaving, setWebSearchSaving] = useState(false);
   const [webSearchError, setWebSearchError] = useState<string | null>(null);
@@ -833,7 +721,7 @@ export function SettingsView({
       eyebrow: string;
       items: SettingsSectionId[];
     }> = [
-      { eyebrow: "Preferences", items: ["appearance", "notifications"] },
+      { eyebrow: "Preferences", items: ["appearance"] },
       { eyebrow: "System", items: ["storage", "runtime", "web_search", "errors"] },
       { eyebrow: "About", items: ["licenses", "attributions"] },
     ];
@@ -844,12 +732,6 @@ export function SettingsView({
           return (
             <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
               {resolvedTheme === "dark" ? "Dark" : "Light"}
-            </span>
-          );
-        case "notifications":
-          return (
-            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
-              {notifPrefs.enabled ? "On" : "Off"}
             </span>
           );
         case "storage":
@@ -1436,236 +1318,6 @@ export function SettingsView({
       </div>
     </section>
   );
-
-  const renderNotificationsPane = () => {
-    const permStatus = notifPermission?.status ?? "not_determined";
-    const permTone: "emerald" | "amber" | "rose" | "neutral" =
-      permStatus === "granted"
-        ? "emerald"
-        : permStatus === "denied"
-          ? "rose"
-          : permStatus === "unsupported_unbundled"
-            ? "neutral"
-            : "amber";
-    const permLabel =
-      permStatus === "granted"
-        ? "Allowed"
-        : permStatus === "denied"
-          ? "Blocked"
-          : permStatus === "unsupported_unbundled"
-            ? "Dev Mode"
-            : "Not Granted";
-
-    const categoryRows: Array<{
-      key: keyof Pick<
-        NotificationPreferences,
-        | "approvals_and_questions"
-        | "agent_turns"
-        | "automation_runs"
-        | "model_downloads"
-        | "mesh_and_runtime_alerts"
-      >;
-      title: string;
-      description: string;
-    }> = [
-      {
-        key: "approvals_and_questions",
-        title: "Permission Approvals & Questions",
-        description:
-          "High-priority OS alerts when an agent pauses for approval (with Approve Once, Allow for Session & Deny actions) or asks a clarifying question.",
-      },
-      {
-        key: "agent_turns",
-        title: "Agent Turns (Background Chat)",
-        description:
-          "Notify when an assistant reply finishes or errors while Symphony is unfocused.",
-      },
-      {
-        key: "automation_runs",
-        title: "Automation Runs",
-        description:
-          "Notify when scheduled automations complete or encounter an error.",
-      },
-      {
-        key: "model_downloads",
-        title: "Model Downloads",
-        description:
-          "Notify when local or LAN peer model downloads finish SHA-256 verification or fail.",
-      },
-      {
-        key: "mesh_and_runtime_alerts",
-        title: "Mesh & Runtime Alerts",
-        description:
-          "Notify on critical runtime failures or disrupted peer disconnects during active work (debounced).",
-      },
-    ];
-
-    return (
-      <section className="mx-auto w-full max-w-3xl space-y-4">
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-400/35 flex items-center justify-center text-violet-300 shrink-0">
-                <Bell className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-zinc-100">
-                    This Device’s Notifications
-                  </h3>
-                  <StatusPill tone={permTone}>OS: {permLabel}</StatusPill>
-                </div>
-                <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-                  Per-device OS alert preferences. When Symphony is focused,
-                  alerts stay quiet as in-app toasts and Inbox badges.
-                </p>
-              </div>
-            </div>
-            <Switch
-              checked={notifPrefs.enabled}
-              disabled={notifSaving}
-              onChange={(checked) =>
-                void handlePatchNotifPrefs({ enabled: checked })
-              }
-              label="Enable OS notifications on this device"
-            />
-          </div>
-
-          {notifPermission?.note && (
-            <Banner
-              variant={permStatus === "denied" ? "warning" : "warning"}
-              message={notifPermission.note}
-            />
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={notifTesting}
-              onClick={() => void handleSendTestNotification()}
-              className="inline-flex items-center gap-1.5 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium min-h-10 px-4 py-2 rounded-full transition"
-            >
-              {notifTesting ? (
-                <Loader2
-                  className="h-3.5 w-3.5 animate-spin"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Send Test Notification
-            </button>
-
-            {notifPermission?.can_request && (
-              <button
-                type="button"
-                onClick={() => void handleRequestOsNotifPermission()}
-                className="inline-flex items-center gap-1.5 border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition"
-              >
-                Grant Permission
-              </button>
-            )}
-
-            {notifPermission?.can_open_settings && (
-              <button
-                type="button"
-                onClick={() => void handleOpenOsNotifSettings()}
-                className="inline-flex items-center gap-1.5 border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition"
-              >
-                Open System Settings
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div
-          className={`rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden transition-opacity ${
-            notifPrefs.enabled ? "" : "opacity-55"
-          }`}
-        >
-          <div className="px-4 py-3 text-xs font-semibold text-zinc-200">
-            Alert Categories
-          </div>
-          {categoryRows.map((item) => {
-            const checked = notifPrefs.enabled && notifPrefs[item.key];
-            return (
-              <div
-                key={item.key}
-                className="p-4 flex items-start justify-between gap-4"
-              >
-                <div className="min-w-0 space-y-2">
-                  <div>
-                    <div className="text-xs font-semibold text-zinc-200">
-                      {item.title}
-                    </div>
-                    <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-                      {item.description}
-                    </p>
-                  </div>
-                  {item.key === "automation_runs" &&
-                    notifPrefs.enabled &&
-                    notifPrefs.automation_runs && (
-                      <div className="inline-block">
-                        <SegmentedControl
-                          size="sm"
-                          ariaLabel="Automation notification filter"
-                          value={
-                            notifPrefs.automation_failures_only
-                              ? "failures"
-                              : "all"
-                          }
-                          onChange={(val) =>
-                            void handlePatchNotifPrefs({
-                              automation_failures_only: val === "failures",
-                            })
-                          }
-                          options={[
-                            { value: "all", label: "Completed & Failed" },
-                            { value: "failures", label: "Failures Only" },
-                          ]}
-                        />
-                      </div>
-                    )}
-                </div>
-                <div className="pt-0.5">
-                  <Switch
-                    checked={checked}
-                    disabled={!notifPrefs.enabled || notifSaving}
-                    onChange={(next) =>
-                      void handlePatchNotifPrefs({ [item.key]: next })
-                    }
-                    label={item.title}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-2 text-xs text-zinc-400">
-          <div className="font-semibold text-zinc-200">
-            Multi-Device & Focus Rules
-          </div>
-          <ul className="list-disc pl-4 space-y-1 leading-relaxed">
-            <li>
-              <span className="text-zinc-200 font-medium">
-                Focused window suppression:
-              </span>{" "}
-              OS banners only appear when Symphony is unfocused or minimized;
-              focused sessions use in-app toasts and the Inbox badge.
-            </li>
-            <li>
-              <span className="text-zinc-200 font-medium">
-                Cross-device auto-dismiss:
-              </span>{" "}
-              Reading a thread or resolving an approval on any paired device
-              clears the delivered OS alert on this device automatically.
-            </li>
-          </ul>
-        </div>
-      </section>
-    );
-  };
 
   const renderStoragePane = () => {
     const totalBytes = storage?.total_bytes ?? 0;
@@ -2860,8 +2512,6 @@ export function SettingsView({
     switch (selectedSection) {
       case "appearance":
         return renderAppearancePane();
-      case "notifications":
-        return renderNotificationsPane();
       case "storage":
         return renderStoragePane();
       case "runtime":

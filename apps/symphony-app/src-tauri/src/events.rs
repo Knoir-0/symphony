@@ -1,5 +1,4 @@
 use serde::Serialize;
-use symphony_core::{NotificationDeepLink, NotificationRecord, NotificationSummary};
 use symphony_mesh::MeshLiveChatEvent;
 use tauri::{AppHandle, Emitter};
 
@@ -11,22 +10,6 @@ pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
 pub const WORKSPACE_MEMORIES_UPDATED_EVENT: &str = "symphony://workspace-memories-updated";
 pub const PERMISSIONS_UPDATED_EVENT: &str = "symphony://permissions-updated";
 pub const ERROR_LOG_UPDATED_EVENT: &str = "symphony://error-log-updated";
-pub const NOTIFICATIONS_UPDATED_EVENT: &str = "symphony://notifications-updated";
-pub const NOTIFICATION_NAVIGATE_EVENT: &str = "symphony://notification-navigate";
-
-#[derive(Debug, Clone, Serialize)]
-pub struct NotificationsUpdatedPayload {
-    pub summary: NotificationSummary,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latest_toast: Option<NotificationRecord>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct NotificationNavigatePayload {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notification_id: Option<String>,
-    pub deep_link: NotificationDeepLink,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceMemoriesUpdatedPayload {

@@ -10,7 +10,6 @@ use crate::domain::{
     ModelInferenceOverride, NodeCapability, NodeId, PlatformTarget,
 };
 use crate::error::{Result, SymphonyError};
-use crate::notifications::NotificationPreferences;
 use crate::protocol::{DEFAULT_DAEMON_PORT, DEFAULT_MESH_PORT};
 
 static PLATFORM_DATA_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
@@ -204,9 +203,6 @@ pub struct NodeConfig {
     /// Disabled by default so human approval happens in the Review Queue.
     #[serde(default)]
     pub allow_git_push: bool,
-    /// Per-device OS notification preferences (never synced over the mesh).
-    #[serde(default)]
-    pub notifications: NotificationPreferences,
 }
 
 impl NodeConfig {
@@ -234,7 +230,6 @@ impl NodeConfig {
             static_peers: Vec::new(),
             allow_web_tools: false,
             allow_git_push: false,
-            notifications: NotificationPreferences::default(),
         }
     }
 
