@@ -19,7 +19,6 @@ pub enum ToolCategory {
     Search,
     Edit,
     Command,
-    Git,
     Web,
     Skills,
     Memory,
@@ -37,7 +36,6 @@ pub enum ToolPermission {
     Execute,
     Delete,
     Network,
-    External,
 }
 
 /// Unified schema and metadata for a single agent-callable tool (built-in or MCP).
@@ -99,12 +97,10 @@ pub struct ToolFilter {
     pub read_only: bool,
     /// When `false`, outbound web tool (`web`) is hidden.
     pub allow_web_tools: bool,
-    /// Legacy opt-in flag retained for backwards compatibility with config/API callers.
-    pub allow_git_push: bool,
     /// When `false`, orchestration tools (`symphony_status`, `delegate_subtasks`) are hidden.
     pub allow_delegation: bool,
     /// Optional explicit set of permitted [`ToolPermission`] capabilities.
-    /// When `None`, the allowed set is derived from `read_only`, `allow_web_tools`, and `allow_git_push`.
+    /// When `None`, the allowed set is derived from `read_only` and `allow_web_tools`.
     pub allowed_permissions: Option<Vec<ToolPermission>>,
 }
 
@@ -163,14 +159,13 @@ impl ToolRegistry {
         self.tools_for_filter(&ToolFilter {
             read_only: read_only_only,
             allow_web_tools: false,
-            allow_git_push: false,
             allow_delegation: true,
             allowed_permissions: None,
         })
     }
 
     /// Returns tools permitted under a full [`ToolFilter`] policy (granular permissions,
-    /// read-only mode, web opt-in, git push opt-in, and delegation availability).
+    /// read-only mode, web opt-in, and delegation availability).
     pub fn tools_for_filter(&self, filter: &ToolFilter) -> Vec<ToolDefinition> {
         let effective_permissions: Vec<ToolPermission> =
             if let Some(explicit) = &filter.allowed_permissions {
@@ -184,9 +179,6 @@ impl ToolRegistry {
                 }
                 if filter.allow_web_tools {
                     perms.push(ToolPermission::Network);
-                }
-                if !filter.read_only && filter.allow_git_push {
-                    perms.push(ToolPermission::External);
                 }
                 perms
             };
@@ -557,7 +549,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "file".into(),
-            description: "Workspace file ops (prefer over cat/sed/mv/cp/rm/git): 'read', 'edit', 'write', 'delete', 'move'/'copy' (path -> dest_path), 'diff', 'snapshot' (hidden rollback point), or 'revert' (restore to baseline or snapshot).".into(),
+            description: "Workspace file ops (prefer over cat/sed/mv/cp/rm): 'read', 'edit', 'write', 'delete', 'move'/'copy' (path -> dest_path), 'diff', 'snapshot' (hidden rollback point), or 'revert' (restore to baseline or snapshot).".into(),
             category: ToolCategory::Filesystem,
             parameters_schema: json!({
                 "type": "object",

@@ -26,13 +26,6 @@ export function formatPermissionMatcher(matcher: PermissionMatcher): string {
       const parts = [matcher.program, ...matcher.args_prefix].filter(Boolean);
       return `command(${parts.join(" ")} *)`;
     }
-    case "git": {
-      const actions =
-        matcher.actions.length > 0 ? matcher.actions.join(",") : "*";
-      return matcher.target_glob
-        ? `git(${actions}: ${matcher.target_glob})`
-        : `git(${actions})`;
-    }
     case "web": {
       const actions =
         matcher.actions.length > 0 ? matcher.actions.join(",") : "*";
@@ -74,12 +67,6 @@ function formatApprovalDetail(approval: PermissionApproval): string {
       return `${action} ${path} -> ${args.dest_path}`;
     }
     return `${action} ${path}`.trim();
-  }
-  if (approval.tool_name === "git") {
-    const action = typeof args.action === "string" ? args.action : "op";
-    const remote = typeof args.remote === "string" ? ` ${args.remote}` : "";
-    const branch = typeof args.branch === "string" ? ` ${args.branch}` : "";
-    return `git ${action}${remote}${branch}`.trim();
   }
   if (approval.tool_name === "web") {
     const action = typeof args.action === "string" ? args.action : "";

@@ -1113,7 +1113,7 @@ impl OrchestratorEngine {
     }
 
     /// Executes an ad-hoc delegated subagent with a bounded workspace tool loop:
-    /// - Always exposes read-only tools (`file`, `files`, `git`).
+    /// - Always exposes read-only tools (`file`, `files`).
     /// - When `allow_writes` is true with non-empty `owned_target_files`,
     ///   also exposes `edit_file` and `write_file` strictly confined to `owned_target_files`,
     ///   serialized via `exec_port` (wrapped in `WorktreeWriteLockExecPort`), and halts blind
@@ -1163,7 +1163,6 @@ impl OrchestratorEngine {
             .tools_for_filter(&symphony_skills::ToolFilter {
                 read_only: !writes_enabled,
                 allow_web_tools: false,
-                allow_git_push: false,
                 allow_delegation: false,
                 allowed_permissions: None,
             })

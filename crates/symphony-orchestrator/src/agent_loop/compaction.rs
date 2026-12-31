@@ -868,7 +868,6 @@ mod tests {
             worktree_path: "/tmp/test-ws".into(),
             include_xml_tool_guide: false,
             allow_web_tools: false,
-            allow_git_push: false,
             background_tool_grace_ms: Some(0),
             trust_profile_override: None,
             approval_timeout_secs: Some(0),

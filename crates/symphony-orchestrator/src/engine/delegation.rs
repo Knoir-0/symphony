@@ -546,11 +546,6 @@ pub(super) fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::V
                 format!("{action} {path}")
             }
         }
-        "git" => canon_args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("status")
-            .to_string(),
         "files" => match canon_args.get("action").and_then(|v| v.as_str()) {
             Some("find") => canon_args
                 .get("pattern")

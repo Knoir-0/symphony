@@ -2778,7 +2778,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn built_in_exec_tools_search_read_edit_and_git() {
+    async fn built_in_exec_tools_search_read_edit_and_ssrf() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -2787,20 +2787,6 @@ mod tests {
             "pub fn greet(name: &str) -> String {\n    format!(\"Hello, {name}\")\n}\n",
         )
         .unwrap();
-
-        let git = |args: &[&str]| {
-            assert!(StdCommand::new("git")
-                .current_dir(&repo)
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
-        };
-        git(&["init", "-b", "main"]);
-        git(&["config", "user.name", "Symphony"]);
-        git(&["config", "user.email", "symphony@local"]);
-        git(&["add", "."]);
-        git(&["commit", "-m", "init"]);
 
         let m = test_manifest();
 
@@ -2913,23 +2899,6 @@ mod tests {
         assert!(edited.success);
         assert_eq!(edited.modified_files, vec!["src/lib.rs".to_string()]);
 
-        // External git tools are completely removed from built-in agent tools.
-        let git_removed = execute_exec_tool(&m, &repo, &repo, "git", &json!({"action": "status"}))
-            .await
-            .unwrap();
-        assert!(!git_removed.success && git_removed.output.contains("unknown built-in exec tool"));
-
-        let git_read_removed =
-            execute_exec_tool(&m, &repo, &repo, "git_read", &json!({"action": "diff"}))
-                .await
-                .unwrap();
-        assert!(
-            !git_read_removed.success
-                && git_read_removed
-                    .output
-                    .contains("unknown built-in exec tool")
-        );
-
         let ssrf = execute_exec_tool(
             &m,
             &repo,
@@ -2954,7 +2923,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subfolder_inside_git_repo_cannot_access_parent_repo_via_git_or_search() {
+    async fn subfolder_inside_git_repo_cannot_access_parent_repo_via_search() {
         let dir = tempfile::tempdir().unwrap();
         let parent_repo = dir.path().join("parent-repo");
         let subfolder = parent_repo.join("playground");
@@ -3017,29 +2986,6 @@ mod tests {
         .await
         .unwrap();
         assert!(!parent_grep.output.contains("secret.txt"));
-
-        // Git tools are completely removed so they cannot inspect or mutate the parent repo
-        let status = execute_exec_tool(
-            &m,
-            &subfolder,
-            &subfolder,
-            "git",
-            &json!({"action": "status"}),
-        )
-        .await
-        .unwrap();
-        assert!(!status.success && status.output.contains("unknown built-in exec tool"));
-
-        let diff = execute_exec_tool(
-            &m,
-            &subfolder,
-            &subfolder,
-            "git_read",
-            &json!({"action": "diff"}),
-        )
-        .await
-        .unwrap();
-        assert!(!diff.success && diff.output.contains("unknown built-in exec tool"));
     }
 
     #[tokio::test]

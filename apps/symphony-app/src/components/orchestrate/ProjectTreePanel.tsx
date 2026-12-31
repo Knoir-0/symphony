@@ -417,8 +417,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                     No projects yet
                   </div>
                   <p className="text-xs text-zinc-400 leading-relaxed">
-                    Select a folder or clone a Git repo to organize chats across
-                    your mesh.
+                    Select a local folder to organize chats across your mesh.
                   </p>
                 </div>
                 <div className="space-y-1.5 pt-1">

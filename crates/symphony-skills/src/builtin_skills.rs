@@ -368,13 +368,13 @@ min_model_tier: small
 3. **Optimize Surgically**: Apply the highest-leverage fix with `file` (`action: "edit"`) and re-measure to prove improvement without breaking correctness.
 "#,
         ),
-        // --- Git, Docs & Maintenance (3) ---
+        // --- Docs & Ops (3) ---
         (
             "shell-devops-engineer",
             r#"---
 name: shell-devops-engineer
 description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
-domain: git_docs_ops
+domain: docs_ops
 tools: [file, files]
 detect_files: [Dockerfile, docker-compose.yml, compose.yml, Makefile, Justfile, .github, .gitlab-ci.yml, mise.toml, scripts, packaging]
 auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
@@ -392,7 +392,7 @@ min_model_tier: small
             r#"---
 name: dependency-upgrader
 description: Safely check and upgrade project dependencies using package registries, changelog research, and test verification.
-domain: git_docs_ops
+domain: docs_ops
 tools: [file, web]
 detect_files: [Cargo.toml, package.json, pyproject.toml, requirements.txt, Pipfile, uv.lock, go.mod, pom.xml, build.gradle, build.gradle.kts, Package.swift, "*.csproj", CMakeLists.txt, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
@@ -411,7 +411,7 @@ min_model_tier: small
             r#"---
 name: api-docs-writer
 description: Write accurate, concise READMEs, API docs, architecture notes, and inline doc comments grounded in actual code.
-domain: git_docs_ops
+domain: docs_ops
 tools: [files, file]
 auto_match: [write docs, update docs, documentation, readme, docstring, api docs, changelog, doc comment]
 min_model_tier: small

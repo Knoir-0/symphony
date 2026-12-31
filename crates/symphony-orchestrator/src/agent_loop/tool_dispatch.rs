@@ -479,13 +479,6 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 format!("file {action}: {target}")
             }
         }
-        "git" => {
-            let action = canon_args
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            format!("git {action}")
-        }
         "run_command" => {
             let cmd = canon_args
                 .get("argv")
@@ -763,13 +756,6 @@ pub(super) fn evaluate_tool_call(
                 .to_string();
             policy.evaluate(&ToolInvocation::File { action, path })
         }
-        "git" => PolicyEvaluation {
-            decision: PermissionDecision::Deny,
-            matched_rule_id: None,
-            reason: "external git tools are disabled by sandbox policy; use the `file` tool with action 'diff', 'snapshot', or 'revert' to inspect, checkpoint, or undo edits"
-                .into(),
-            suggested_rule: None,
-        },
         "run_command" => {
             if read_only {
                 return PolicyEvaluation {
@@ -2385,13 +2371,13 @@ pub(super) async fn execute_delegate_subtasks(
         // across chunks in a batch.
         let sys_prompt = if allow_writes {
             format!(
-                "You are a Symphony write-enabled subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                "You are a Symphony write-enabled subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
             )
         } else {
             format!(
-                "You are a Symphony read-only subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
+                "You are a Symphony read-only subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 workspace.name
             )
         };
@@ -2599,8 +2585,13 @@ mod tests {
             PermissionDecision::Deny
         );
 
-        // Hard-denied git tool redirects the agent to `file` diff/snapshot/revert
-        let git_eval = evaluate_tool_call(&agent, false, "git", &json!({"action": "status"}));
+        // Hard-denied git binary in run_command redirects the agent to `file` diff/snapshot/revert
+        let git_eval = evaluate_tool_call(
+            &agent,
+            false,
+            "run_command",
+            &json!({"argv": ["git", "status"]}),
+        );
         assert_eq!(git_eval.decision, PermissionDecision::Deny);
         assert!(
             git_eval.reason.contains("file")

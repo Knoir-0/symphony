@@ -2325,7 +2325,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </h3>
                     <p className="text-xs text-zinc-400 leading-relaxed">
                       {projects.length === 0 && canCreateProjects ? (
-                        "Select a local folder or clone a Git repository on this device. Projects and threads sync automatically over mTLS 1.3."
+                        "Select a local folder on this device. Projects and threads sync automatically over mTLS 1.3."
                       ) : projects.length === 0 && !canCreateProjects ? (
                         "Select a folder on this device (Chat & Plan) or pair a desktop or laptop to access full projects over mTLS 1.3."
                       ) : (

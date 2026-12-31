@@ -254,10 +254,6 @@ pub struct NodeConfig {
     /// Disabled by default to preserve strict local-only privacy.
     #[serde(default)]
     pub allow_web_tools: bool,
-    /// Opt-in flag to allow agents to push branches (`git_push`) and open PRs (`create_pull_request`).
-    /// Disabled by default so human approval happens in the Review Queue.
-    #[serde(default)]
-    pub allow_git_push: bool,
     /// Per-device OS notification preferences (local-only; opt-in and disabled by default).
     #[serde(default)]
     pub notifications: NotificationConfig,
@@ -287,7 +283,6 @@ impl NodeConfig {
             model_inference_overrides: BTreeMap::new(),
             static_peers: Vec::new(),
             allow_web_tools: false,
-            allow_git_push: false,
             notifications: NotificationConfig::default(),
         }
     }

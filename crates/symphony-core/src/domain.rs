@@ -207,8 +207,8 @@ impl PlatformTarget {
         matches!(self, Self::Macos | Self::LinuxX86_64 | Self::LinuxArm64)
     }
 
-    /// Whether this platform is an orchestrating device (desktop/laptop) allowed to clone Git repos
-    /// and host full read/write Agent workspaces.
+    /// Whether this platform is an orchestrating device (desktop/laptop) allowed to register
+    /// local folders and host full read/write Agent workspaces.
     /// Mobile devices (Android) can still register read-only SAF document folders for Chat & Plan.
     pub fn can_create_projects(self) -> bool {
         !matches!(self, Self::Android)

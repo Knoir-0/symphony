@@ -68,46 +68,6 @@ impl FileAction {
     }
 }
 
-/// Actions governed under the `git` permission domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GitAction {
-    Status,
-    Diff,
-    Show,
-    Log,
-    Blame,
-    Commit,
-    Push,
-    CreatePr,
-}
-
-impl GitAction {
-    pub fn is_read_only(self) -> bool {
-        matches!(
-            self,
-            Self::Status | Self::Diff | Self::Show | Self::Log | Self::Blame
-        )
-    }
-
-    pub fn is_remote(self) -> bool {
-        matches!(self, Self::Push | Self::CreatePr)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Status => "status",
-            Self::Diff => "diff",
-            Self::Show => "show",
-            Self::Log => "log",
-            Self::Blame => "blame",
-            Self::Commit => "commit",
-            Self::Push => "push",
-            Self::CreatePr => "create_pr",
-        }
-    }
-}
-
 /// Actions governed under the `web` permission domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,13 +133,6 @@ pub enum PermissionMatcher {
         actions: Vec<FileAction>,
         glob: String,
     },
-    /// Matches git operations (`actions` empty = any git action; optional remote/branch glob).
-    Git {
-        #[serde(default)]
-        actions: Vec<GitAction>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        target_glob: Option<String>,
-    },
     /// Matches outbound web operations (`actions` empty = any; optional host/domain glob).
     Web {
         #[serde(default)]
@@ -224,25 +177,6 @@ impl fmt::Display for PermissionMatcher {
                         .collect::<Vec<_>>()
                         .join(",");
                     write!(f, "file({list}: {glob})")
-                }
-            }
-            Self::Git {
-                actions,
-                target_glob,
-            } => {
-                let list = if actions.is_empty() {
-                    "*".to_string()
-                } else {
-                    actions
-                        .iter()
-                        .map(|a| a.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                };
-                if let Some(target) = target_glob {
-                    write!(f, "git({list}: {target})")
-                } else {
-                    write!(f, "git({list})")
                 }
             }
             Self::Web {
@@ -316,25 +250,6 @@ impl PermissionMatcher {
             (Self::File { actions, glob }, ToolInvocation::File { action, path }) => {
                 let action_ok = actions.is_empty() || actions.contains(action);
                 action_ok && path_glob_matches(glob, &normalize_rel_path_for_match(path))
-            }
-            (
-                Self::Git {
-                    actions,
-                    target_glob,
-                },
-                ToolInvocation::Git { action, target },
-            ) => {
-                let action_ok = actions.is_empty() || actions.contains(action);
-                if !action_ok {
-                    return false;
-                }
-                match target_glob {
-                    None => true,
-                    Some(glob) => {
-                        let t = target.as_deref().unwrap_or("");
-                        wildcard_matches(glob, t)
-                    }
-                }
             }
             (
                 Self::Web {
@@ -540,10 +455,6 @@ pub enum ToolInvocation {
         from_path: String,
         to_path: String,
     },
-    Git {
-        action: GitAction,
-        target: Option<String>,
-    },
     Web {
         action: WebAction,
         domain: Option<String>,
@@ -601,14 +512,14 @@ pub struct PolicyEvaluation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustProfile {
-    /// Conservative default: prompts on file delete/move, remote git, web, and MCP.
+    /// Conservative default: prompts on file delete/move, commands, web, and MCP.
     #[default]
     Strict,
     /// Low-friction local development: auto-allows workspace file delete/move and web search;
-    /// still prompts on remote git, web fetch, and MCP.
+    /// still prompts on commands, web fetch, and MCP.
     StandardDev,
-    /// High autonomy inside the workspace: auto-allows workspace files, web, and MCP;
-    /// still prompts on remote git (`push`/`create_pr`) and enforces Hard Safety invariants.
+    /// High autonomy inside the workspace: auto-allows workspace files, commands, web, and MCP,
+    /// while still enforcing Hard Safety invariants.
     Trusted,
 }
 
@@ -810,7 +721,6 @@ impl PermissionPolicy {
                 .decision
                     != PermissionDecision::Deny
             }
-            "git" | "git_read" | "git_commit" | "git_remote" => false,
             "run_command" => {
                 self.evaluate(&ToolInvocation::Command {
                     argv: vec!["cargo".into(), "test".into()],
@@ -890,10 +800,6 @@ pub fn hard_safety_deny(invocation: &ToolInvocation) -> Option<String> {
             }
             None
         }
-        ToolInvocation::Git { .. } => Some(
-            "external git operations are disabled by hard sandbox policy; use the `file` tool with action 'diff', 'snapshot', or 'revert' to inspect, checkpoint, or undo edits"
-                .into(),
-        ),
         ToolInvocation::Command { argv } => hard_denied_command(argv),
         _ => None,
     }
@@ -1122,9 +1028,6 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
             "file {} on `{path}` is not permitted in read-only Plan mode",
             action.as_str()
         )),
-        ToolInvocation::Git { .. } => {
-            deny("external git operations are disabled by sandbox policy")
-        }
         ToolInvocation::Web { .. } => ask(
             "outbound web access requires approval",
             suggest_grant_rule(invocation),
@@ -1172,9 +1075,6 @@ fn evaluate_agent_preset(
                 )),
             },
         },
-        ToolInvocation::Git { .. } => {
-            deny("external git operations are disabled by sandbox policy")
-        }
         ToolInvocation::Web { action, .. } => match (trust_profile, action) {
             (TrustProfile::Trusted, _) => allow("web access allowed by Trusted profile"),
             (TrustProfile::StandardDev, WebAction::Search) => {
@@ -1288,10 +1188,6 @@ pub fn suggest_grant_rule(invocation: &ToolInvocation) -> Option<PermissionMatch
         ToolInvocation::FileMove { from_path, .. } => Some(PermissionMatcher::File {
             actions: vec![FileAction::Move],
             glob: normalize_rel_path_for_match(from_path),
-        }),
-        ToolInvocation::Git { action, target } => Some(PermissionMatcher::Git {
-            actions: vec![*action],
-            target_glob: target.clone(),
         }),
         ToolInvocation::Web { action, domain } => Some(PermissionMatcher::Web {
             actions: vec![*action],
@@ -1593,10 +1489,6 @@ mod tests {
             server: "github".into(),
             tool: "list_issues".into(),
         };
-        let git_push = ToolInvocation::Git {
-            action: GitAction::Push,
-            target: Some("origin".into()),
-        };
 
         // Strict
         assert_eq!(strict.evaluate(&file_del).decision, PermissionDecision::Ask);
@@ -1620,10 +1512,6 @@ mod tests {
             PermissionDecision::Ask
         );
         assert_eq!(standard.evaluate(&mcp).decision, PermissionDecision::Ask);
-        assert_eq!(
-            standard.evaluate(&git_push).decision,
-            PermissionDecision::Deny
-        );
 
         // Trusted
         assert_eq!(
@@ -1635,11 +1523,6 @@ mod tests {
             PermissionDecision::Allow
         );
         assert_eq!(trusted.evaluate(&mcp).decision, PermissionDecision::Allow);
-        // External git is hard-denied even in Trusted
-        assert_eq!(
-            trusted.evaluate(&git_push).decision,
-            PermissionDecision::Deny
-        );
 
         // Plan mode stays read-only even if Trusted profile is set
         let plan_trusted = PermissionPolicy::from_preset(PolicyPreset::Plan)

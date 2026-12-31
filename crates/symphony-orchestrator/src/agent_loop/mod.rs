@@ -232,8 +232,6 @@ pub struct AgentLoopConfig {
     pub include_xml_tool_guide: bool,
     /// Opt-in flag to expose outbound web tool (`web`).
     pub allow_web_tools: bool,
-    /// Opt-in flag to expose `git_push` and `create_pull_request`.
-    pub allow_git_push: bool,
     /// Grace period (in milliseconds) before eligible long-running tools (`delegate_subtasks`,
     /// `delegate_subtasks`, `mcp__*`, and slow web calls)
     /// automatically detach into a background job and return a `job_id`.
@@ -525,11 +523,9 @@ where
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         read_only: config.read_only,
         allow_web_tools: config.allow_web_tools,
-        allow_git_push: false,
         allow_delegation: delegation_port.is_some(),
         allowed_permissions: None,
     });
-    role_tools.retain(|t| t.category != ToolCategory::Git);
     if is_android_hosted || symphony_exec::is_saf_tree_uri(&config.workspace.root_path) {
         role_tools.retain(|t| !matches!(t.category, ToolCategory::Mcp | ToolCategory::Command));
     }
@@ -549,7 +545,7 @@ where
 
     if is_android_hosted && !config.read_only {
         enriched_system.push_str(
-            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `file`), while git and MCP tools are unavailable.",
+            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `file`), while command execution and MCP tools are unavailable.",
         );
     }
 

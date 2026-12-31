@@ -122,9 +122,8 @@ fn parse_permission_str(raw: &str) -> Result<ToolPermission> {
         "execute" => Ok(ToolPermission::Execute),
         "delete" => Ok(ToolPermission::Delete),
         "network" => Ok(ToolPermission::Network),
-        "external" => Ok(ToolPermission::External),
         other => Err(SymphonyError::Validation(format!(
-            "unknown custom tool permission '{other}' (expected read|write|execute|delete|network|external)"
+            "unknown custom tool permission '{other}' (expected read|write|execute|delete|network)"
         ))),
     }
 }

@@ -489,7 +489,7 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS conversation_memories;",
     )?;
     drop_column_if_exists(conn, "tasks", "role")?;
-    purge_legacy_shell_permissions(conn)?;
+    purge_legacy_removed_tool_permissions(conn)?;
 
     Ok(())
 }
@@ -505,17 +505,28 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
     Ok(exists.is_some())
 }
 
-fn is_legacy_shell_matcher_json(raw: &str) -> bool {
+fn is_legacy_removed_matcher_json(raw: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(raw)
         .ok()
-        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(|s| s == "shell"))
+        .and_then(|v| {
+            v.get("kind")
+                .and_then(|k| k.as_str())
+                .map(|s| matches!(s, "shell" | "git"))
+        })
         .unwrap_or(false)
 }
 
-/// Removes legacy `"kind": "shell"` permission rules and clears/denies legacy shell
-/// approval metadata on pre-existing databases so strict `PermissionMatcher` deserialization
-/// never fails after `run_shell` removal.
-fn purge_legacy_shell_permissions(conn: &Connection) -> Result<()> {
+fn is_legacy_removed_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "run_shell" | "git" | "git_read" | "git_commit" | "git_remote"
+    )
+}
+
+/// Removes legacy `"kind": "shell"` / `"kind": "git"` permission rules and clears/denies legacy
+/// shell/git approval metadata on pre-existing databases so strict `PermissionMatcher`
+/// deserialization never fails after `run_shell` and `git` tool removal.
+fn purge_legacy_removed_tool_permissions(conn: &Connection) -> Result<()> {
     if table_exists(conn, "permission_rules")? {
         let legacy_ids: Vec<String> = {
             let mut stmt = conn.prepare("SELECT id, matcher_json FROM permission_rules")?;
@@ -525,7 +536,7 @@ fn purge_legacy_shell_permissions(conn: &Connection) -> Result<()> {
             let mut ids = Vec::new();
             for row in rows {
                 let (id, matcher_json) = row?;
-                if is_legacy_shell_matcher_json(&matcher_json) {
+                if is_legacy_removed_matcher_json(&matcher_json) {
                     ids.push(id);
                 }
             }
@@ -559,9 +570,10 @@ fn purge_legacy_shell_permissions(conn: &Connection) -> Result<()> {
         for (id, tool_name, status, suggested_json) in approvals {
             let clear_suggested = suggested_json
                 .as_deref()
-                .is_some_and(is_legacy_shell_matcher_json);
-            let deny_pending_shell = tool_name == "run_shell" && status == "pending";
-            if clear_suggested && deny_pending_shell {
+                .is_some_and(is_legacy_removed_matcher_json);
+            let deny_pending_removed =
+                is_legacy_removed_tool_name(&tool_name) && status == "pending";
+            if clear_suggested && deny_pending_removed {
                 conn.execute(
                     "UPDATE permission_approvals
                      SET suggested_rule_json = NULL, status = 'denied', resolved_at = COALESCE(resolved_at, ?1)
@@ -573,7 +585,7 @@ fn purge_legacy_shell_permissions(conn: &Connection) -> Result<()> {
                     "UPDATE permission_approvals SET suggested_rule_json = NULL WHERE id = ?1",
                     params![id],
                 )?;
-            } else if deny_pending_shell {
+            } else if deny_pending_removed {
                 conn.execute(
                     "UPDATE permission_approvals
                      SET status = 'denied', resolved_at = COALESCE(resolved_at, ?1)
@@ -676,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn purges_legacy_shell_permission_rules_and_approvals() {
+    fn purges_legacy_shell_and_git_permission_rules_and_approvals() {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
 
@@ -708,6 +720,16 @@ mod tests {
         )
         .unwrap();
         conn.execute(
+            "INSERT INTO permission_rules (id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at)
+             VALUES (?1, 'global', NULL, ?2, 'allow', 'legacy git', ?3, ?3)",
+            params![
+                "00000000-0000-0000-0000-000000000004",
+                r#"{"kind":"git","actions":["status"]}"#,
+                now
+            ],
+        )
+        .unwrap();
+        conn.execute(
             "INSERT INTO permission_approvals (id, goal_id, call_id, tool_name, arguments_json, summary, reason, suggested_rule_json, status, created_at)
              VALUES (?1, ?2, 'call_1', 'run_shell', '{\"command\":\"cargo test\"}', 'Run shell', 'ask', ?3, 'pending', ?4)",
             params![
@@ -718,8 +740,19 @@ mod tests {
             ],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO permission_approvals (id, goal_id, call_id, tool_name, arguments_json, summary, reason, suggested_rule_json, status, created_at)
+             VALUES (?1, ?2, 'call_2', 'git', '{\"action\":\"push\"}', 'git push', 'ask', ?3, 'pending', ?4)",
+            params![
+                "00000000-0000-0000-0000-000000000005",
+                "00000000-0000-0000-0000-000000000010",
+                r#"{"kind":"git","actions":["push"],"target_glob":"origin"}"#,
+                now
+            ],
+        )
+        .unwrap();
 
-        // Re-running migrations on the pre-existing DB must purge legacy shell rows.
+        // Re-running migrations on the pre-existing DB must purge legacy shell and git rows.
         run_migrations(&conn).unwrap();
 
         let remaining_rule_ids: Vec<String> = {
@@ -736,15 +769,20 @@ mod tests {
             vec!["00000000-0000-0000-0000-000000000002"]
         );
 
-        let (status, suggested, resolved): (String, Option<String>, Option<String>) = conn
-            .query_row(
-                "SELECT status, suggested_rule_json, resolved_at FROM permission_approvals WHERE id = ?1",
-                params!["00000000-0000-0000-0000-000000000003"],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(status, "denied");
-        assert!(suggested.is_none());
-        assert!(resolved.is_some());
+        for approval_id in [
+            "00000000-0000-0000-0000-000000000003",
+            "00000000-0000-0000-0000-000000000005",
+        ] {
+            let (status, suggested, resolved): (String, Option<String>, Option<String>) = conn
+                .query_row(
+                    "SELECT status, suggested_rule_json, resolved_at FROM permission_approvals WHERE id = ?1",
+                    params![approval_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(status, "denied");
+            assert!(suggested.is_none());
+            assert!(resolved.is_some());
+        }
     }
 }

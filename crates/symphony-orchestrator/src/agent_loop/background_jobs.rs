@@ -31,10 +31,6 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> boo
             canon_args.get("action").and_then(Value::as_str),
             Some("read")
         ),
-        "git" => matches!(
-            canon_args.get("action").and_then(Value::as_str),
-            Some("status" | "diff" | "show" | "log" | "blame")
-        ),
         _ => false,
     }
 }

@@ -1589,7 +1589,7 @@ export function SkillsView({
                                 <option value="quality_security">
                                   Security &amp; Quality
                                 </option>
-                                <option value="git_docs_ops">Git &amp; Ops</option>
+                                <option value="docs_ops">Docs &amp; Ops</option>
                               </select>
                               <MetaTag tone="violet">custom</MetaTag>
                             </>

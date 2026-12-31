@@ -838,7 +838,6 @@ export type ToolCategory =
   | "search"
   | "edit"
   | "command"
-  | "git"
   | "web"
   | "skills"
   | "memory"
@@ -851,8 +850,7 @@ export type ToolPermission =
   | "write"
   | "execute"
   | "delete"
-  | "network"
-  | "external";
+  | "network";
 
 export interface AgentToolDefinition {
   name: string;
@@ -1142,16 +1140,6 @@ export type FileAction =
   | "list"
   | "search";
 
-export type GitAction =
-  | "status"
-  | "diff"
-  | "show"
-  | "log"
-  | "blame"
-  | "commit"
-  | "push"
-  | "create_pr";
-
 export type WebAction = "search" | "fetch";
 
 export type MemoryAction = "recall" | "save" | "delete";
@@ -1161,7 +1149,6 @@ export type OrchestrationAction = "status" | "delegate" | "manage_goal";
 export type PermissionMatcher =
   | { kind: "file"; actions: FileAction[]; glob: string }
   | { kind: "command"; program: string; args_prefix: string[] }
-  | { kind: "git"; actions: GitAction[]; target_glob?: string | null }
   | { kind: "web"; actions: WebAction[]; domain_glob?: string | null }
   | { kind: "mcp"; server: string; tool_glob: string }
   | { kind: "memory"; actions: MemoryAction[]; scope?: string | null }

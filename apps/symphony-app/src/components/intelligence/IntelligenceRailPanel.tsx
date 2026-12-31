@@ -29,7 +29,6 @@ export const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
   execute: "bg-amber-500/15 text-amber-300",
   delete: "bg-rose-500/15 text-rose-300",
   network: "bg-violet-500/15 text-violet-300",
-  external: "bg-violet-500/15 text-violet-300",
 };
 
 export const SCOPED_TOOL_NAMES = new Set(["file", "memory"]);
@@ -38,7 +37,7 @@ export const DOMAIN_LABELS: Record<string, string> = {
   core_engineering: "Core",
   language_stack: "Languages",
   quality_security: "Security & Quality",
-  git_docs_ops: "Docs & Ops",
+  docs_ops: "Docs & Ops",
   custom: "Custom",
 };
 

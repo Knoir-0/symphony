@@ -94,13 +94,11 @@ impl From<&SkillDocument> for SkillSummary {
 /// Cached manifest names discovered in a workspace up to `MAX_MANIFEST_SCAN_DEPTH`.
 #[derive(Debug, Clone, Default)]
 struct WorkspaceManifestIndex {
-    has_git: bool,
     entry_names: HashSet<String>,
 }
 
 impl WorkspaceManifestIndex {
     fn scan(ws_root: &Path) -> Self {
-        let has_git = ws_root.ancestors().any(|a| a.join(".git").exists());
         let mut entry_names = HashSet::new();
         let mut queue = VecDeque::new();
         queue.push_back((ws_root.to_path_buf(), 0usize));
@@ -135,16 +133,10 @@ impl WorkspaceManifestIndex {
             }
         }
 
-        Self {
-            has_git,
-            entry_names,
-        }
+        Self { entry_names }
     }
 
     fn matches_pattern(&self, ws_root: &Path, pattern: &str) -> bool {
-        if pattern == ".git" {
-            return self.has_git;
-        }
         if let Some(ext) = pattern.strip_prefix("*.") {
             if ext.is_empty() {
                 return false;

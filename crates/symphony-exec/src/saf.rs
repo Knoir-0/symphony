@@ -338,9 +338,9 @@ mod tests {
         assert_eq!(del_out.modified_files, vec!["journal/2026.md"]);
 
         // Unsupported tools remain strictly blocked
-        let git_out = execute_exec_tool(&manifest, uri, uri, "git", &json!({"action": "status"}))
+        let unknown_out = execute_exec_tool(&manifest, uri, uri, "unknown_tool", &json!({}))
             .await
             .unwrap();
-        assert!(!git_out.success);
+        assert!(!unknown_out.success);
     }
 }

@@ -186,7 +186,6 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: true,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -313,7 +312,6 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -487,7 +485,6 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -700,7 +697,6 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(30),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -914,7 +910,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         // Even with auto-grace disabled (`Some(0)`), explicit `background: true` detaches!
         background_tool_grace_ms: Some(0),
@@ -1110,7 +1105,6 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -1263,7 +1257,6 @@ async fn delegate_subtasks_runs_synchronously_when_solo() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(10),
         trust_profile_override: None,
@@ -1431,7 +1424,6 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -1655,7 +1647,6 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -1829,7 +1820,6 @@ async fn mutating_tool_clears_duplicate_detection() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -2072,7 +2062,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -2253,7 +2242,6 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -2931,7 +2919,6 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         worktree_path: dir.path().display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -3067,7 +3054,6 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         worktree_path: dir.path().display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(100),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -3342,7 +3328,6 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
         worktree_path: dir.path().display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(40),
         trust_profile_override: None,
@@ -3558,7 +3543,6 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
@@ -3728,7 +3712,6 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: Some(50),
         trust_profile_override: None,
@@ -4122,7 +4105,6 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4256,7 +4238,6 @@ async fn truncated_empty_think_turn_exits_with_visible_notice() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4447,7 +4428,6 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4529,11 +4509,6 @@ fn concurrent_safe_tools_are_all_read_only_in_registry() {
     assert!(!is_concurrent_safe_tool(
         "memory",
         &json!({"action": "delete", "key": "arch"})
-    ));
-    assert!(is_concurrent_safe_tool("git", &json!({"action": "status"})));
-    assert!(!is_concurrent_safe_tool(
-        "git",
-        &json!({"action": "commit"})
     ));
 }
 
@@ -4674,7 +4649,6 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         worktree_path: dir.path().to_str().unwrap().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4848,7 +4822,6 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
         worktree_path: dir.path().to_str().unwrap().to_string(),
         include_xml_tool_guide: true,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4978,7 +4951,6 @@ async fn progressive_disclosure_skill_loading_indexes_without_eager_injection_an
         worktree_path: dir.path().to_str().unwrap().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5107,7 +5079,6 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
         worktree_path: dir.path().to_str().unwrap().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5201,97 +5172,6 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
 }
 
 #[tokio::test]
-async fn non_git_workspace_omits_git_tools_from_agent_loop() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("plain-folder", dir.path().to_str().unwrap(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(Some(ws.id), "Plain folder", "inspect files", None)
-        .unwrap();
-
-    struct InspectToolsLlm {
-        saw_git_tool: std::sync::atomic::AtomicBool,
-    }
-
-    impl AgentLlmPort for InspectToolsLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            _messages: Vec<AgentChatMessage>,
-            openai_tools: Vec<serde_json::Value>,
-        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
-            let has_git = openai_tools.iter().any(|t| {
-                t.get("function")
-                    .and_then(|f| f.get("name"))
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|name| name.starts_with("git_"))
-            });
-            self.saw_git_tool.store(has_git, Ordering::SeqCst);
-            Box::pin(async move {
-                Ok(ToolChatCompletionOutput {
-                    content: "Done.".into(),
-                    tool_calls: vec![],
-                    tokens_generated: 5,
-                    tok_per_sec: 40.0,
-                    model_id: "mock".into(),
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let reg = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(dir.path()));
-    let cfg = AgentLoopConfig {
-        max_turns: Some(2),
-        context_length: Some(65_536),
-        read_only: false,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws,
-        worktree_path: dir.path().to_str().unwrap().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        allow_git_push: true,
-        model_tier: None,
-        background_tool_grace_ms: None,
-        trust_profile_override: None,
-        approval_timeout_secs: None,
-    };
-
-    let llm = InspectToolsLlm {
-        saw_git_tool: std::sync::atomic::AtomicBool::new(true),
-    };
-    let _ = run_agent_loop(
-        &cfg,
-        "You are a coding assistant.",
-        "inspect files",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm,
-            tool_registry: &reg,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: None,
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        !llm.saw_git_tool.load(Ordering::SeqCst),
-        "git_* tools must be hidden when workspace is not a git repository root"
-    );
-}
-
-#[tokio::test]
 async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let global_skills = dir.path().join("global_skills");
@@ -5373,7 +5253,6 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
         worktree_path: dir.path().to_str().unwrap().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5530,7 +5409,6 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5687,7 +5565,6 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5734,7 +5611,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
     run_agent_loop(
         &cfg,
         "Base prompt.",
-        "commit changes and open a git PR",
+        "write unit tests and refactor helper",
         vec![
             AgentChatMessage::user("explore codebase layout"),
             AgentChatMessage::assistant("ok"),
@@ -5839,7 +5716,6 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
         worktree_path: tmp.path().display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: Some(ModelTier::Medium),
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6003,7 +5879,6 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
         worktree_path: repo.to_str().unwrap().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
@@ -6157,7 +6032,6 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
         worktree_path: repo.to_str().unwrap().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
@@ -6354,7 +6228,7 @@ fn dedup_redundant_file_read_skips_duplicate_but_allows_post_edit_or_changed_rea
 }
 
 #[tokio::test]
-async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_and_manage_goal() {
+async fn android_hosted_agent_mode_allows_file_tools_and_strips_command_mcp_and_manage_goal() {
     use std::sync::{Arc, Mutex};
     use symphony_core::domain::PlatformTarget;
     use symphony_skills::{ToolCategory, ToolDefinition, ToolPermission};
@@ -6446,7 +6320,6 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         max_turns: Some(2),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         context_length: Some(32_768),
         model_tier: None,
         background_tool_grace_ms: None,
@@ -6482,7 +6355,6 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
     assert!(!tools.iter().any(|t| t == "list_dir"));
     assert!(!tools.iter().any(|t| t == "find_files"));
     assert!(!tools.iter().any(|t| t == "grep_search"));
-    assert!(!tools.iter().any(|t| t == "git"));
     assert!(!tools.iter().any(|t| t == "manage_goal"));
     assert!(!tools.iter().any(|t| t == "mcp__demo__ping"));
     assert!(!tools.iter().any(|t| t == "run_command"));
@@ -6583,7 +6455,6 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
         max_turns: Some(4),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         context_length: Some(32_768),
         model_tier: None,
         background_tool_grace_ms: None,
@@ -7101,7 +6972,6 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
         max_turns: Some(4),
         include_xml_tool_guide: true,
         allow_web_tools: false,
-        allow_git_push: false,
         context_length: Some(8_192),
         model_tier: None,
         background_tool_grace_ms: None,
@@ -7228,7 +7098,6 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
         max_turns: Some(6),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         context_length: Some(65_536),
         model_tier: None,
         background_tool_grace_ms: None,
@@ -7367,7 +7236,6 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
         worktree_path: "/tmp/mem-guide-ws".into(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -7541,7 +7409,6 @@ Follow the workspace security audit checklist.
         worktree_path: repo.display().to_string(),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -7728,7 +7595,6 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
         worktree_path: "/tmp/web-guide-ws".into(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -7953,7 +7819,6 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
         worktree_path: "/tmp/web-perm-ws".into(),
         include_xml_tool_guide: false,
         allow_web_tools: true,
-        allow_git_push: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: Some(symphony_core::permissions::TrustProfile::Strict),
@@ -8125,7 +7990,6 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
         max_turns: Some(3),
         include_xml_tool_guide: false,
         allow_web_tools: false,
-        allow_git_push: false,
         context_length: Some(32_768),
         model_tier: None,
         background_tool_grace_ms: Some(4_000),

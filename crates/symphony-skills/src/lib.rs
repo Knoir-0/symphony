@@ -22,10 +22,10 @@ pub use registry::{
     ToolCategory, ToolDefinition, ToolFilter, ToolPermission, ToolRegistry,
 };
 pub use symphony_core::permissions::{
-    FileAction, GitAction, MemoryAction, OrchestrationAction, PermissionApproval,
-    PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision, PermissionMatcher,
-    PermissionPolicy, PermissionRule, PermissionRuleInput, PermissionScopeLevel, PolicyEvaluation,
-    PolicyPreset, ToolInvocation, WebAction,
+    FileAction, MemoryAction, OrchestrationAction, PermissionApproval, PermissionApprovalInput,
+    PermissionApprovalStatus, PermissionDecision, PermissionMatcher, PermissionPolicy,
+    PermissionRule, PermissionRuleInput, PermissionScopeLevel, PolicyEvaluation, PolicyPreset,
+    ToolInvocation, WebAction,
 };
 
 #[cfg(test)]
@@ -62,7 +62,7 @@ mod tests {
         assert!(catalog.get("csharp-dotnet-engineer").is_some());
         assert_eq!(
             catalog.get("shell-devops-engineer").unwrap().domain,
-            "git_docs_ops"
+            "docs_ops"
         );
 
         let overridden = catalog.get("bug-hunter-debugger").unwrap();
@@ -106,9 +106,6 @@ mod tests {
         assert!(reg.get("read_file").is_none());
         assert!(reg.get("edit_file").is_none());
         assert!(reg.get("write_file").is_none());
-        assert!(reg.get("git_read").is_none());
-        assert!(reg.get("git_commit").is_none());
-        assert!(reg.get("git_remote").is_none());
         assert!(reg.get("symbol_outline").is_none());
         assert!(reg.get("lookup_package_docs").is_none());
         assert!(reg.get("run_tests").is_none());
@@ -121,7 +118,6 @@ mod tests {
         assert!(reg.get("web").is_some());
         assert!(reg.get("files").is_some());
         assert!(reg.get("file").is_some());
-        assert!(reg.get("git").is_none());
         assert!(reg.get("memories").is_some());
         assert!(reg.get("memory").is_some());
         assert!(reg.get("symphony_status").is_some());
@@ -133,13 +129,11 @@ mod tests {
         assert!(plan_tools.iter().any(|t| t.name == "memory"));
         assert!(plan_tools.iter().any(|t| t.name == "files"));
         assert!(plan_tools.iter().any(|t| t.name == "file"));
-        assert!(!plan_tools.iter().any(|t| t.name == "git"));
         // Web tools are hidden by default.
         assert!(!plan_tools.iter().any(|t| t.name == "web"));
 
         let agent_tools = reg.tools_for_mode(false);
         assert!(agent_tools.iter().any(|t| t.name == "file"));
-        assert!(!agent_tools.iter().any(|t| t.name == "git"));
         assert!(agent_tools.iter().any(|t| t.name == "symphony_status"));
         assert!(agent_tools.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!agent_tools.iter().any(|t| t.name == "manage_goal"));
@@ -147,12 +141,10 @@ mod tests {
         let opted_in = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: true,
-            allow_git_push: true,
             allow_delegation: false,
             allowed_permissions: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web"));
-        assert!(!opted_in.iter().any(|t| t.name == "git"));
         assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
         assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
@@ -382,9 +374,6 @@ mod tests {
         assert!(names.contains(&"rust-systems-engineer"));
         assert!(!names.contains(&"tdd-and-testing"));
 
-        let which_commit = catalog.auto_match("which commit broke this?", 2);
-        assert!(!which_commit.iter().any(|s| s.name == "git-pr-author"));
-
         let design_doc = catalog.auto_match("read the design document", 2);
         assert!(!design_doc.iter().any(|s| s.name == "api-docs-writer"));
 
@@ -585,14 +574,12 @@ mod tests {
         let strict_read = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: false,
-            allow_git_push: false,
             allow_delegation: true,
             allowed_permissions: Some(vec![ToolPermission::Read]),
         });
         assert!(strict_read.iter().any(|t| t.name == "file"));
         assert!(strict_read.iter().any(|t| t.name == "memories"));
         assert!(strict_read.iter().any(|t| t.name == "memory"));
-        assert!(!strict_read.iter().any(|t| t.name == "git"));
         assert!(strict_read.iter().any(|t| t.name == "symphony_status"));
         assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
         assert!(!strict_read.iter().any(|t| t.name == "web"));
@@ -601,7 +588,6 @@ mod tests {
         let no_delete = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: false,
-            allow_git_push: false,
             allow_delegation: true,
             allowed_permissions: Some(vec![
                 ToolPermission::Read,
@@ -610,7 +596,6 @@ mod tests {
             ]),
         });
         assert!(no_delete.iter().any(|t| t.name == "file"));
-        assert!(!no_delete.iter().any(|t| t.name == "git"));
         assert!(!no_delete.iter().any(|t| t.name == "web"));
     }
 

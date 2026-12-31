@@ -567,7 +567,7 @@ async fn daemon_http_api_automations_crud_toggle_and_validation() {
         .post(format!("http://{addr}/v1/automations"))
         .json(&serde_json::json!({
             "name": "Morning Health Check",
-            "prompt": "Summarize git status and tests",
+            "prompt": "Run workspace tests and summarize diagnostics",
             "agent_mode": "plan",
             "thinking_level": "low",
             "schedule": { "kind": "daily", "hour": 9, "minute": 0 },
@@ -620,7 +620,7 @@ async fn daemon_http_api_automations_crud_toggle_and_validation() {
         ))
         .json(&serde_json::json!({
             "name": "Weekday Health Check",
-            "prompt": "Summarize git status and tests",
+            "prompt": "Run workspace tests and summarize diagnostics",
             "agent_mode": "agent",
             "thinking_level": "auto",
             "schedule": { "kind": "cron", "expression": "0 9 * * 1-5" },
