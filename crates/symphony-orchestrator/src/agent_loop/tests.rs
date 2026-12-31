@@ -6457,3 +6457,268 @@ async fn subagent_parallel_fanout_reactive_wakeup_and_mode_bounds() {
     .unwrap();
     assert!(saw_write_rejected, "expected Plan mode to reject write subagent");
 }
+
+#[tokio::test]
+async fn same_node_subagents_defer_until_parent_waits_and_drain_batch_before_wakeup() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use symphony_core::domain::SubagentStatus;
+
+    struct SameNodeBatchRunner {
+        parent_waiting_tx: tokio::sync::watch::Sender<bool>,
+        active_count: Arc<AtomicUsize>,
+        slot_lock: Arc<tokio::sync::Semaphore>,
+        started_before_wait: Arc<AtomicBool>,
+        max_concurrent: Arc<AtomicUsize>,
+        in_flight: Arc<AtomicUsize>,
+    }
+
+    impl SameNodeBatchRunner {
+        fn new() -> Self {
+            let (parent_waiting_tx, _) = tokio::sync::watch::channel(false);
+            Self {
+                parent_waiting_tx,
+                active_count: Arc::new(AtomicUsize::new(0)),
+                slot_lock: Arc::new(tokio::sync::Semaphore::new(1)),
+                started_before_wait: Arc::new(AtomicBool::new(false)),
+                max_concurrent: Arc::new(AtomicUsize::new(0)),
+                in_flight: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    impl SubagentRunnerPort for SameNodeBatchRunner {
+        fn set_parent_waiting(&self, waiting: bool) {
+            let _ = self.parent_waiting_tx.send(waiting);
+        }
+
+        fn has_active_same_node_subagents(&self) -> bool {
+            self.active_count.load(Ordering::Acquire) > 0
+        }
+
+        fn spawn_subagent(
+            &self,
+            req: SubagentSpawnRequest,
+            cancel_token: CancellationToken,
+            on_event: Arc<dyn Fn(AgentLoopEvent) + Send + Sync>,
+        ) -> BoxFuture<'static, ToolExecutionOutput> {
+            self.active_count.fetch_add(1, Ordering::AcqRel);
+            let mut rx = self.parent_waiting_tx.subscribe();
+            let active_count = Arc::clone(&self.active_count);
+            let slot_lock = Arc::clone(&self.slot_lock);
+            let started_before_wait = Arc::clone(&self.started_before_wait);
+            let max_concurrent = Arc::clone(&self.max_concurrent);
+            let in_flight = Arc::clone(&self.in_flight);
+
+            Box::pin(async move {
+                struct ActiveDec(Arc<AtomicUsize>);
+                impl Drop for ActiveDec {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let active_guard = ActiveDec(active_count);
+
+                if !*rx.borrow_and_update() {
+                    let _ = tokio::select! {
+                        biased;
+                        _ = cancel_token.cancelled() => return ToolExecutionOutput::err("subagent", "cancelled", 0),
+                        res = rx.wait_for(|&w| w) => res,
+                    };
+                }
+                if !*rx.borrow() {
+                    started_before_wait.store(true, Ordering::SeqCst);
+                }
+
+                let _permit = slot_lock.acquire_owned().await.unwrap();
+                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_concurrent.fetch_max(cur, Ordering::SeqCst);
+                let sleep_ms = if req.role == "fast" { 15 } else { 55 };
+                tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+
+                let out = ToolExecutionOutput::ok(
+                    "subagent",
+                    format!("Report from {}", req.role),
+                    sleep_ms,
+                );
+                on_event(AgentLoopEvent::SubagentCompleted {
+                    subagent_id: req.subagent_id.clone(),
+                    role: req.role.clone(),
+                    success: true,
+                    status: SubagentStatus::Succeeded,
+                    turns_used: 1,
+                    tokens_generated: 10,
+                    duration_ms: sleep_ms,
+                    output_preview: out.output.clone(),
+                    modified_files: Vec::new(),
+                });
+                drop(active_guard);
+                out
+            })
+        }
+    }
+
+    struct BatchParentLlm {
+        turn: AtomicUsize,
+        saw_both_in_single_wakeup: Arc<AtomicBool>,
+    }
+
+    impl AgentLlmPort for BatchParentLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let t = self.turn.fetch_add(1, Ordering::SeqCst);
+            let saw_both = Arc::clone(&self.saw_both_in_single_wakeup);
+            Box::pin(async move {
+                match t {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Spawning two local subagents.".into(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "c1".into(),
+                                name: "subagent".into(),
+                                arguments: json!({
+                                    "role": "fast",
+                                    "task": "check part 1",
+                                    "mode": "read_only"
+                                }),
+                                thought_signature: None,
+                            },
+                            ToolCallRequest {
+                                id: "c2".into(),
+                                name: "subagent".into(),
+                                arguments: json!({
+                                    "role": "slow",
+                                    "task": "check part 2",
+                                    "mode": "read_only"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
+                        tokens_generated: 20,
+                        prompt_tokens: None,
+                        cached_prompt_tokens: None,
+                        prefill_ms: None,
+                        tok_per_sec: 50.0,
+                        model_id: "mock-model".into(),
+                        truncated: false,
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "Yielding to wait for both local subagents.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 8,
+                        prompt_tokens: None,
+                        cached_prompt_tokens: None,
+                        prefill_ms: None,
+                        tok_per_sec: 50.0,
+                        model_id: "mock-model".into(),
+                        truncated: false,
+                    }),
+                    2 => {
+                        let has_fast = messages.iter().any(|m| {
+                            m.content
+                                .as_deref()
+                                .is_some_and(|c| c.contains("Report from fast"))
+                        });
+                        let has_slow = messages.iter().any(|m| {
+                            m.content
+                                .as_deref()
+                                .is_some_and(|c| c.contains("Report from slow"))
+                        });
+                        if has_fast && has_slow {
+                            saw_both.store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Combined both reports in a single wakeup.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 12,
+                            prompt_tokens: None,
+                            cached_prompt_tokens: None,
+                            prefill_ms: None,
+                            tok_per_sec: 50.0,
+                            model_id: "mock-model".into(),
+                            truncated: false,
+                        })
+                    }
+                    _ => panic!("parent should have woken only once after both subagents finished"),
+                }
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", tmp.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Same-node batch", "Audit", None)
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(tmp.path()));
+
+    let runner_impl = Arc::new(SameNodeBatchRunner::new());
+    let runner: Arc<dyn SubagentRunnerPort> = runner_impl.clone();
+    let saw_both = Arc::new(AtomicBool::new(false));
+    let parent_llm = BatchParentLlm {
+        turn: AtomicUsize::new(0),
+        saw_both_in_single_wakeup: Arc::clone(&saw_both),
+    };
+
+    let cfg = AgentLoopConfig {
+        max_turns: Some(6),
+        context_length: Some(32_768),
+        model_tier: Some(ModelTier::Large),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: tmp.path().to_string_lossy().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+        subagent_options: SubagentLoopOptions::default(),
+    };
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a test parent.",
+        "Run both audits.",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &parent_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            mesh_status_port: None,
+            approval_waiter: None,
+            subagent_runner: Some(runner),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.turns_used, 3);
+    assert!(
+        saw_both.load(Ordering::SeqCst),
+        "parent must receive both same-node subagent reports in a single wakeup"
+    );
+    assert!(
+        !runner_impl.started_before_wait.load(Ordering::SeqCst),
+        "same-node subagents must not start before parent yields"
+    );
+    assert_eq!(
+        runner_impl.max_concurrent.load(Ordering::SeqCst),
+        1,
+        "same-node subagents must execute strictly one at a time"
+    );
+}

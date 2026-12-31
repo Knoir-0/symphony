@@ -423,6 +423,13 @@ const MIGRATIONS: &[Migration] = &[
         sql: MIGRATION_0015_SUBAGENT_RUNS,
         disable_foreign_keys: false,
     },
+    // Pre-existing databases that already recorded an earlier version 15 skipped
+    // MIGRATION_0015_SUBAGENT_RUNS; re-run the idempotent DDL as version 16.
+    Migration {
+        version: 16,
+        sql: MIGRATION_0015_SUBAGENT_RUNS,
+        disable_foreign_keys: false,
+    },
 ];
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
@@ -799,5 +806,37 @@ mod tests {
             assert!(suggested.is_none());
             assert!(resolved.is_some());
         }
+    }
+
+    #[test]
+    fn migration_16_creates_subagent_runs_when_version_15_already_recorded() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+
+        // Simulate a pre-existing DB that already had an older version 15 recorded
+        // without the `subagent_runs` table and without version 16 applied yet.
+        conn.execute_batch("DROP TABLE subagent_runs;").unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 16", [])
+            .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let table_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'subagent_runs'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_exists, 1);
+
+        let v16_recorded: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 16",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(v16_recorded, 1);
     }
 }

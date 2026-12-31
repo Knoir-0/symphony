@@ -503,19 +503,23 @@ impl BackgroundJobManager {
     }
 
     /// Waits for at least one running background job to complete, returning any newly completed
-    /// job notices.
+    /// job notices. While `should_drain_all()` returns `true` (e.g. multiple subagents queued on
+    /// the parent's own single-slot inference node), keeps waiting until all such jobs complete
+    /// so the parent wakes once with the full batch instead of thrashing the KV cache between runs.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn wait_for_any_completion<F>(
+    pub(super) async fn wait_for_any_completion<F, D>(
         &mut self,
         config: &AgentLoopConfig,
         store: &SymphonyStore,
         modified_files: &mut Vec<String>,
         tool_calls_executed: &mut usize,
         subagent_ev_rx: &mut mpsc::UnboundedReceiver<AgentLoopEvent>,
+        should_drain_all: D,
         on_event: &mut F,
     ) -> Vec<String>
     where
         F: FnMut(AgentLoopEvent) + Send,
+        D: Fn() -> bool,
     {
         while let Ok(ev) = subagent_ev_rx.try_recv() {
             on_event(ev);
@@ -533,7 +537,7 @@ impl BackgroundJobManager {
                 notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
             }
         }
-        if !notices.is_empty() || !self.has_running_jobs() {
+        if (!notices.is_empty() && !should_drain_all()) || !self.has_running_jobs() {
             return notices;
         }
         loop {
@@ -573,7 +577,9 @@ impl BackgroundJobManager {
                                     notices.push(Self::format_completed_notice(&id2, &name2, &out2));
                                 }
                             }
-                            break;
+                            if !should_drain_all() {
+                                break;
+                            }
                         }
                     }
                     None => break,

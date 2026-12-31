@@ -1493,6 +1493,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             approval_timeout_secs,
             sse_tx: tx.clone(),
             peer_claims: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+            coordinator: Arc::new(crate::subagent_runner::SingleSlotSubagentCoordinator::new()),
         });
     let loop_res = run_agent_loop(
         &loop_cfg,

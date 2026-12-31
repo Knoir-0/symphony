@@ -231,6 +231,18 @@ pub trait SubagentRunnerPort: Send + Sync {
         cancel_token: CancellationToken,
         on_event: Arc<dyn Fn(AgentLoopEvent) + Send + Sync>,
     ) -> BoxFuture<'static, ToolExecutionOutput>;
+
+    /// Notifies the runner whether the parent loop is currently yielded waiting for background
+    /// jobs/subagents. Single-slot local runners use this to defer same-node subagents until the
+    /// parent yields so the parent and subagents never thrash the shared KV cache.
+    fn set_parent_waiting(&self, _waiting: bool) {}
+
+    /// Returns `true` while one or more active/queued subagents share the parent's single-slot
+    /// inference node, signaling the parent wait loop to drain the full same-node batch before
+    /// waking up.
+    fn has_active_same_node_subagents(&self) -> bool {
+        false
+    }
 }
 
 /// Configuration for a multi-turn ReAct agent loop execution.
@@ -501,7 +513,7 @@ where
 
     if allowed_tool_names.contains("subagent") {
         enriched_system.push_str(
-            "\n\nSubagents: Use `subagent` (`action: \"spawn\"`) to delegate scoped independent tasks asynchronously (defaults to `read_only`; `write` is available in Agent mode). Emit multiple `subagent` calls in one turn to run them in parallel across idle mesh peers or cloud routes, then continue other work or finish your turn to wait automatically for their results. Never assign overlapping files to parallel `write` subagents.",
+            "\n\nSubagents: Use `subagent` (`action: \"spawn\"`) to delegate scoped independent tasks asynchronously (defaults to `read_only`; `write` is available in Agent mode). Emit multiple `subagent` calls in one turn to fan out across idle mesh peers or cloud routes (when running solo on a single local model, spawned subagents run sequentially once you finish your turn to preserve KV cache), then end your turn to wait automatically for their results. Never assign overlapping files to parallel `write` subagents.",
         );
     }
 
@@ -1015,6 +1027,28 @@ where
                 };
                 messages.push(history_msg);
 
+                struct ParentWaitingGuard<'a> {
+                    runner: Option<&'a Arc<dyn SubagentRunnerPort>>,
+                }
+                impl Drop for ParentWaitingGuard<'_> {
+                    fn drop(&mut self) {
+                        if let Some(runner) = self.runner {
+                            runner.set_parent_waiting(false);
+                        }
+                    }
+                }
+                if let Some(ref runner) = subagent_runner {
+                    runner.set_parent_waiting(true);
+                }
+                let _parent_waiting_guard = ParentWaitingGuard {
+                    runner: subagent_runner.as_ref(),
+                };
+                let should_drain_all = || {
+                    subagent_runner
+                        .as_ref()
+                        .is_some_and(|r| r.has_active_same_node_subagents())
+                };
+
                 let completed_notices = tokio::select! {
                     biased;
                     _ = cancel_token.cancelled() => {
@@ -1030,9 +1064,11 @@ where
                         &mut modified_files,
                         &mut tool_calls_executed,
                         &mut subagent_ev_rx,
+                        should_drain_all,
                         &mut on_event,
                     ) => notices,
                 };
+                drop(_parent_waiting_guard);
                 if !completed_notices.is_empty() {
                     push_user_notice(&mut messages, completed_notices.join("\n\n"));
                     continue;

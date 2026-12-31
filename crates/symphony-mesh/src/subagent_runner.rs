@@ -1,6 +1,7 @@
 //! Privacy-preserving mesh & cloud subagent runner implementing [`SubagentRunnerPort`].
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -17,7 +18,7 @@ use symphony_orchestrator::{
     WorkspaceExecPort,
 };
 use symphony_skills::{McpClientManager, SkillCatalog, ToolRegistry};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent_chat::{emit_agent_event, InferenceRoute, RoutedChatLlmAdapter};
@@ -215,6 +216,124 @@ impl Drop for CancelRegistryGuard {
     }
 }
 
+/// Decrements [`SingleSlotSubagentCoordinator::same_node_active_count`] on drop so cancellation,
+/// early exit, or completion always releases the parent drain gate.
+pub(crate) struct SameNodeActiveGuard {
+    coordinator: Arc<SingleSlotSubagentCoordinator>,
+}
+
+impl Drop for SameNodeActiveGuard {
+    fn drop(&mut self) {
+        self.coordinator
+            .same_node_active_count
+            .fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Coordinates subagent execution across single-slot inference targets (`Local` or `Remote(peer)`)
+/// so multiple subagents routed to the same `llama-server` execute strictly one-at-a-time to
+/// completion, and subagents sharing the parent's own single-slot node wait until the parent
+/// yields before touching the KV cache.
+pub(crate) struct SingleSlotSubagentCoordinator {
+    target_slot_locks: Mutex<BTreeMap<String, Arc<Semaphore>>>,
+    parent_waiting_tx: watch::Sender<bool>,
+    same_node_active_count: AtomicUsize,
+}
+
+impl SingleSlotSubagentCoordinator {
+    pub(crate) fn new() -> Self {
+        let (parent_waiting_tx, _) = watch::channel(false);
+        Self {
+            target_slot_locks: Mutex::new(BTreeMap::new()),
+            parent_waiting_tx,
+            same_node_active_count: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn single_slot_target_key(route: &InferenceRoute) -> Option<String> {
+        match route {
+            InferenceRoute::Local => Some("local".to_string()),
+            InferenceRoute::Remote(peer_id) => Some(format!("peer:{peer_id}")),
+            InferenceRoute::External { .. } | InferenceRoute::RemoteExternal { .. } => None,
+        }
+    }
+
+    pub(crate) fn shares_parent_single_slot(
+        parent_route: &InferenceRoute,
+        resolved_route: &InferenceRoute,
+    ) -> bool {
+        let Some(target_key) = Self::single_slot_target_key(resolved_route) else {
+            return false;
+        };
+        Self::single_slot_target_key(parent_route).as_deref() == Some(target_key.as_str())
+    }
+
+    pub(crate) fn set_parent_waiting(&self, waiting: bool) {
+        let _ = self.parent_waiting_tx.send(waiting);
+    }
+
+    pub(crate) fn has_active_same_node_subagents(&self) -> bool {
+        self.same_node_active_count.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn register_same_node_active(self: &Arc<Self>) -> SameNodeActiveGuard {
+        self.same_node_active_count.fetch_add(1, Ordering::AcqRel);
+        SameNodeActiveGuard {
+            coordinator: Arc::clone(self),
+        }
+    }
+
+    fn semaphore_for_target(&self, target_key: &str) -> Arc<Semaphore> {
+        let mut locks = self
+            .target_slot_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            locks
+                .entry(target_key.to_string())
+                .or_insert_with(|| Arc::new(Semaphore::new(1))),
+        )
+    }
+
+    /// Waits for the parent to yield (when `shares_parent_single_slot` is `true`) and acquires the
+    /// single-slot execution permit for `target_key` (when `Some`). Returns `None` if cancelled
+    /// while queued, or `Some(permit)` (`permit` is `None` for parallel cloud routes).
+    pub(crate) async fn acquire_execution_slot(
+        &self,
+        shares_parent_single_slot: bool,
+        target_key: Option<&str>,
+        cancel_token: &CancellationToken,
+    ) -> Option<Option<OwnedSemaphorePermit>> {
+        if cancel_token.is_cancelled() {
+            return None;
+        }
+        if shares_parent_single_slot {
+            let mut rx = self.parent_waiting_tx.subscribe();
+            if !*rx.borrow_and_update() {
+                let waited = tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => return None,
+                    res = rx.wait_for(|&waiting| waiting) => res,
+                };
+                if waited.is_err() {
+                    return None;
+                }
+            }
+        }
+        if let Some(key) = target_key {
+            let sem = self.semaphore_for_target(key);
+            let permit = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => return None,
+                res = sem.acquire_owned() => res.ok()?,
+            };
+            Some(Some(permit))
+        } else {
+            Some(None)
+        }
+    }
+}
+
 fn summarize_args_brief(args: &serde_json::Value) -> String {
     if let Some(obj) = args.as_object() {
         let mut parts = Vec::new();
@@ -259,10 +378,11 @@ pub(crate) struct MeshSubagentRunner {
     pub approval_timeout_secs: Option<u64>,
     pub sse_tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     pub peer_claims: Arc<Mutex<BTreeMap<String, usize>>>,
+    pub coordinator: Arc<SingleSlotSubagentCoordinator>,
 }
 
 impl MeshSubagentRunner {
-    async fn resolve_route(&self, model_override: Option<&str>) -> ResolvedSubagentRoute {
+    fn resolve_route(&self, model_override: Option<&str>) -> ResolvedSubagentRoute {
         let local_node_id = self
             .mesh
             .inner
@@ -275,8 +395,7 @@ impl MeshSubagentRunner {
             .inner
             .runtime
             .supervisor()
-            .status()
-            .await
+            .status_snapshot_sync()
             .loaded_model_id;
 
         let peers: Vec<PeerRouteCandidate> = self
@@ -329,56 +448,55 @@ impl MeshSubagentRunner {
 }
 
 impl SubagentRunnerPort for MeshSubagentRunner {
+    fn set_parent_waiting(&self, waiting: bool) {
+        self.coordinator.set_parent_waiting(waiting);
+    }
+
+    fn has_active_same_node_subagents(&self) -> bool {
+        self.coordinator.has_active_same_node_subagents()
+    }
+
     fn spawn_subagent(
         &self,
         req: SubagentSpawnRequest,
         cancel_token: CancellationToken,
         on_event: Arc<dyn Fn(AgentLoopEvent) + Send + Sync>,
     ) -> BoxFuture<'static, ToolExecutionOutput> {
-        let runner_clone = MeshSubagentRunner {
-            mesh: self.mesh.clone(),
-            parent_route: self.parent_route.clone(),
-            workspace: self.workspace.clone(),
-            exec_port: Arc::clone(&self.exec_port),
-            tool_registry: self.tool_registry.clone(),
-            skill_catalog: self.skill_catalog.clone(),
-            mcp_manager: self.mcp_manager.clone(),
-            mesh_status_port: Arc::clone(&self.mesh_status_port),
-            approval_waiter: Arc::clone(&self.approval_waiter),
-            context_length: self.context_length,
-            model_tier: self.model_tier,
-            trust_profile_override: self.trust_profile_override,
-            approval_timeout_secs: self.approval_timeout_secs,
-            sse_tx: self.sse_tx.clone(),
-            peer_claims: Arc::clone(&self.peer_claims),
+        // Resolve routing and register same-node tracking synchronously before returning the
+        // future so peer claim counts and the parent's same-node drain gate are race-free.
+        let resolved = self.resolve_route(req.model_override.as_deref());
+        let target_slot_key =
+            SingleSlotSubagentCoordinator::single_slot_target_key(&resolved.route);
+        let shares_parent_single_slot = SingleSlotSubagentCoordinator::shares_parent_single_slot(
+            &self.parent_route,
+            &resolved.route,
+        );
+        let same_node_guard = shares_parent_single_slot
+            .then(|| self.coordinator.register_same_node_active());
+        let claim_guard = PeerClaimGuard {
+            claims: Arc::clone(&self.peer_claims),
+            key: resolved.claim_key.clone(),
         };
 
+        let mesh = self.mesh.clone();
+        let workspace = self.workspace.clone();
+        let exec_port = Arc::clone(&self.exec_port);
+        let tool_registry = self.tool_registry.clone();
+        let skill_catalog = self.skill_catalog.clone();
+        let mcp_manager = self.mcp_manager.clone();
+        let mesh_status_port = Arc::clone(&self.mesh_status_port);
+        let approval_waiter = Arc::clone(&self.approval_waiter);
+        let context_length = self.context_length;
+        let model_tier = self.model_tier;
+        let trust_profile_override = self.trust_profile_override;
+        let approval_timeout_secs = self.approval_timeout_secs;
+        let sse_tx = self.sse_tx.clone();
+        let coordinator = Arc::clone(&self.coordinator);
+
         Box::pin(async move {
-            let resolved = runner_clone
-                .resolve_route(req.model_override.as_deref())
-                .await;
-            let MeshSubagentRunner {
-                mesh,
-                workspace,
-                exec_port,
-                tool_registry,
-                skill_catalog,
-                mcp_manager,
-                mesh_status_port,
-                approval_waiter,
-                context_length,
-                model_tier,
-                trust_profile_override,
-                approval_timeout_secs,
-                sse_tx,
-                peer_claims,
-                ..
-            } = runner_clone;
             let started = Instant::now();
-            let _claim_guard = PeerClaimGuard {
-                claims: peer_claims,
-                key: resolved.claim_key.clone(),
-            };
+            let _claim_guard = claim_guard;
+            let same_node_guard = same_node_guard;
             if let Ok(mut cancels) = mesh.inner.active_subagent_cancels.lock() {
                 cancels.insert(req.subagent_id.clone(), cancel_token.clone());
             }
@@ -461,9 +579,11 @@ impl SubagentRunnerPort for MeshSubagentRunner {
             } else {
                 "You are running in write mode inside the workspace. Make focused, minimal edits for your assigned task and report exact modified files and verification results."
             };
+            // Keep static workspace/mode instructions at the front and variable role at the end
+            // so consecutive subagents share the longest possible KV-cacheable system prompt prefix.
             let sys_prompt = format!(
-                "You are a focused Symphony subagent with role `{}` working inside workspace `{}`.\n{}\nReturn a concise, high-signal final answer for the parent agent.",
-                req.role, workspace.name, mode_note
+                "You are a focused Symphony subagent working inside workspace `{}`.\n{}\nReturn a concise, high-signal final answer for the parent agent.\nAssigned role: `{}`",
+                workspace.name, mode_note, req.role
             );
 
             let llm_port = RoutedChatLlmAdapter {
@@ -490,24 +610,38 @@ impl SubagentRunnerPort for MeshSubagentRunner {
             let on_event_ev = Arc::clone(&on_event);
             let parent_goal_id = req.parent_goal_id;
 
-            let loop_res = run_agent_loop(
-                &child_cfg,
-                &sys_prompt,
-                &req.task,
-                Vec::new(),
-                AgentLoopContext {
-                    store: &store,
-                    exec_port: &exec_port,
-                    llm_port: &llm_port,
-                    tool_registry: &tool_registry,
-                    skill_catalog: &skill_catalog,
-                    mcp_manager: Some(&mcp_manager),
-                    mesh_status_port: Some(mesh_status_port),
-                    approval_waiter: Some(approval_waiter),
-                    subagent_runner: None,
-                    cancel_token: Some(cancel_token.clone()),
-                },
-                move |ev| match ev {
+            // Acquire the single-slot execution gate (if targeting a single-slot local/LAN node)
+            // and hold the permit across the entire subagent run to prevent KV cache thrashing.
+            let slot_permit = coordinator
+                .acquire_execution_slot(
+                    shares_parent_single_slot,
+                    target_slot_key.as_deref(),
+                    &cancel_token,
+                )
+                .await;
+
+            let loop_res = match slot_permit {
+                None => Err(symphony_core::SymphonyError::Inference(
+                    "Subagent cancelled while waiting for execution slot.".into(),
+                )),
+                Some(_slot_permit) => run_agent_loop(
+                    &child_cfg,
+                    &sys_prompt,
+                    &req.task,
+                    Vec::new(),
+                    AgentLoopContext {
+                        store: &store,
+                        exec_port: &exec_port,
+                        llm_port: &llm_port,
+                        tool_registry: &tool_registry,
+                        skill_catalog: &skill_catalog,
+                        mcp_manager: Some(&mcp_manager),
+                        mesh_status_port: Some(mesh_status_port),
+                        approval_waiter: Some(approval_waiter),
+                        subagent_runner: None,
+                        cancel_token: Some(cancel_token.clone()),
+                    },
+                    move |ev| match ev {
                     AgentLoopEvent::ToolStart {
                         turn,
                         tool_name,
@@ -643,7 +777,8 @@ impl SubagentRunnerPort for MeshSubagentRunner {
                     _ => {}
                 },
             )
-            .await;
+            .await,
+            };
 
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let final_trace = trace_state.lock().map(|g| g.clone()).unwrap_or_default();
@@ -741,6 +876,9 @@ impl SubagentRunnerPort for MeshSubagentRunner {
                 ToolExecutionOutput::err("subagent", output_text, elapsed_ms)
             };
             exec_out.modified_files = modified_files;
+            // Release the same-node active guard right before returning `ToolExecutionOutput` so
+            // the parent's drain loop observes the decremented count as `completed_tx` fires.
+            drop(same_node_guard);
             exec_out
         })
     }
@@ -833,5 +971,126 @@ mod tests {
             InferenceRoute::External { ref provider_id, ref model_id }
             if provider_id == "anthropic" && model_id == "claude-haiku-4"
         ));
+    }
+
+    #[tokio::test]
+    async fn single_slot_same_node_subagents_defer_until_parent_waits_and_serialize() {
+        let coord = Arc::new(SingleSlotSubagentCoordinator::new());
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let started_count = Arc::new(AtomicUsize::new(0));
+
+        assert!(SingleSlotSubagentCoordinator::shares_parent_single_slot(
+            &InferenceRoute::Local,
+            &InferenceRoute::Local,
+        ));
+        let target_key = SingleSlotSubagentCoordinator::single_slot_target_key(&InferenceRoute::Local);
+        assert_eq!(target_key.as_deref(), Some("local"));
+
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let guard = coord.register_same_node_active();
+            let c = Arc::clone(&coord);
+            let cur = Arc::clone(&in_flight);
+            let max = Arc::clone(&max_in_flight);
+            let started = Arc::clone(&started_count);
+            let cancel = CancellationToken::new();
+            handles.push(tokio::spawn(async move {
+                let _guard = guard;
+                let permit = c
+                    .acquire_execution_slot(true, Some("local"), &cancel)
+                    .await
+                    .expect("not cancelled");
+                assert!(permit.is_some());
+                started.fetch_add(1, Ordering::SeqCst);
+                let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                max.fetch_max(active, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                cur.fetch_sub(1, Ordering::SeqCst);
+                drop(permit);
+            }));
+        }
+
+        assert!(coord.has_active_same_node_subagents());
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert_eq!(
+            started_count.load(Ordering::SeqCst),
+            0,
+            "same-node subagents must stay deferred while parent is not waiting"
+        );
+
+        coord.set_parent_waiting(true);
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(started_count.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            max_in_flight.load(Ordering::SeqCst),
+            1,
+            "single-slot subagents must serialize strictly one at a time"
+        );
+        assert!(!coord.has_active_same_node_subagents());
+    }
+
+    #[tokio::test]
+    async fn cloud_and_distinct_peers_run_in_parallel_without_waiting_for_parent() {
+        let coord = Arc::new(SingleSlotSubagentCoordinator::new());
+        let cloud_route = InferenceRoute::External {
+            provider_id: "anthropic".into(),
+            model_id: "claude-sonnet-4".into(),
+        };
+        assert!(!SingleSlotSubagentCoordinator::shares_parent_single_slot(
+            &cloud_route,
+            &cloud_route,
+        ));
+        assert!(SingleSlotSubagentCoordinator::single_slot_target_key(&cloud_route).is_none());
+
+        let peer_a = InferenceRoute::Remote(NodeId::new("node_mac_11111111").unwrap());
+        let peer_b = InferenceRoute::Remote(NodeId::new("node_lin_22222222").unwrap());
+        assert!(!SingleSlotSubagentCoordinator::shares_parent_single_slot(
+            &InferenceRoute::Local,
+            &peer_a,
+        ));
+
+        let cancel = CancellationToken::new();
+        // Neither cloud nor distinct LAN peers block when parent_waiting == false.
+        let p_cloud = coord
+            .acquire_execution_slot(false, None, &cancel)
+            .await
+            .expect("cloud acquires immediately");
+        assert!(p_cloud.is_none());
+
+        let key_a = SingleSlotSubagentCoordinator::single_slot_target_key(&peer_a);
+        let key_b = SingleSlotSubagentCoordinator::single_slot_target_key(&peer_b);
+        let p_a = coord
+            .acquire_execution_slot(false, key_a.as_deref(), &cancel)
+            .await
+            .expect("peer A acquires immediately");
+        let p_b = coord
+            .acquire_execution_slot(false, key_b.as_deref(), &cancel)
+            .await
+            .expect("peer B acquires concurrently with peer A");
+        assert!(p_a.is_some());
+        assert!(p_b.is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelled_deferred_subagent_unblocks_and_releases_active_count() {
+        let coord = Arc::new(SingleSlotSubagentCoordinator::new());
+        let guard = coord.register_same_node_active();
+        let cancel = CancellationToken::new();
+        let c = Arc::clone(&coord);
+        let tok = cancel.clone();
+
+        let h = tokio::spawn(async move {
+            let _guard = guard;
+            c.acquire_execution_slot(true, Some("local"), &tok).await
+        });
+
+        assert!(coord.has_active_same_node_subagents());
+        cancel.cancel();
+        let res = h.await.unwrap();
+        assert!(res.is_none());
+        assert!(!coord.has_active_same_node_subagents());
     }
 }
