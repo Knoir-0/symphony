@@ -1,6 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.symphony_app" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <item name="android:windowBackground">@color/symphony_canvas_dark</item>
+        <item name="android:windowSplashScreenBackground">@color/symphony_canvas_dark</item>
     </style>
 </resources>

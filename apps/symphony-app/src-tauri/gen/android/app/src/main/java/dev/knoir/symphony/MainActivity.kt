@@ -3,6 +3,7 @@ package dev.knoir.symphony
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -195,6 +196,7 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
+        webView.setBackgroundColor(Color.parseColor("#09090B"))
         appWebView = webView
         webView.addJavascriptInterface(AndroidBackBridge(), "__SYMPHONY_ANDROID_BACK__")
         webView.addJavascriptInterface(AndroidSystemUiBridge(), "__SYMPHONY_ANDROID_UI__")
