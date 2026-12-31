@@ -76,11 +76,7 @@ impl SymphonyStore {
         success: bool,
         duration_ms: u64,
     ) -> Result<ToolInvocationRecord> {
-        let preview_cap = if tool_name == "delegate_subtasks" {
-            32_000
-        } else {
-            4_000
-        };
+        let preview_cap = 4_000;
         let rec = ToolInvocationRecord {
             id: Uuid::now_v7(),
             goal_id,

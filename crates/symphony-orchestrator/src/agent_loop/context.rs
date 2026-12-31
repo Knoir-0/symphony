@@ -153,12 +153,6 @@ pub(super) fn cap_tool_output_for_context_named(
     )
 }
 
-/// Convenience wrapper for [`cap_tool_output_for_context_named`] without tool metadata.
-#[cfg(test)]
-pub(super) fn cap_tool_output_for_context(text: &str, context_length: Option<u32>) -> String {
-    cap_tool_output_for_context_named("", true, text, context_length)
-}
-
 const REDUNDANT_READ_DEDUP_MIN_CHARS: usize = 400;
 
 fn file_read_header_path(content: &str) -> Option<String> {
@@ -262,29 +256,9 @@ pub(super) fn push_user_notice(messages: &mut Vec<AgentChatMessage>, notice: Str
 }
 
 pub(super) const TOOL_OUTPUT_PREVIEW_MAX_CHARS: usize = 2_400;
-pub(super) const SUBAGENT_MAX_TARGET_FILES: usize = 8;
-pub(super) const SUBAGENT_TARGET_FILES_TOTAL_BUDGET: usize = 28_000;
-pub(super) const SUBAGENT_TARGET_FILE_MAX_LINES: usize = 1_500;
-
-/// Computes the initial `target_files` character budget appropriate for a worker's context window:
-/// - Small mobile/edge windows (`<= 12K`, e.g. 8K Android) get ~40% of context (~9.8K chars for 8K)
-/// - Mid windows (`12K..24K`, e.g. 16K) get ~45% of context (up to 24K chars)
-/// - Large desktop windows (`>= 48K`, e.g. 64K macOS) get up to 48K chars so large files fit whole
-/// - Standard 24K–48K or unknown windows use [`SUBAGENT_TARGET_FILES_TOTAL_BUDGET`] (28K chars)
-pub(crate) fn subagent_target_files_budget_for_ctx(worker_ctx: Option<u32>) -> usize {
-    match worker_ctx.filter(|&c| c > 0) {
-        Some(ctx) if ctx <= 12_288 => ((ctx as usize) * 40 / 100 * 3).clamp(3_500, 12_000),
-        Some(ctx) if ctx < 24_000 => ((ctx as usize) * 45 / 100 * 3).clamp(10_000, 24_000),
-        Some(ctx) if ctx >= 48_000 => {
-            ((ctx as usize) * 35 / 100 * 3).clamp(SUBAGENT_TARGET_FILES_TOTAL_BUDGET, 48_000)
-        }
-        _ => SUBAGENT_TARGET_FILES_TOTAL_BUDGET,
-    }
-}
 
 /// Allocates `total_budget` characters across file sizes via max-min fair water-filling so small
-/// files (e.g. `index.html`) take only what they need and larger files (e.g. `script.js`) receive
-/// all remaining budget instead of wasting unused equal-split headroom.
+/// files take only what they need and larger files receive all remaining budget.
 pub(super) fn allocate_file_char_budgets(needs: &[usize], total_budget: usize) -> Vec<usize> {
     let mut alloc = vec![0usize; needs.len()];
     let mut unfilled: Vec<usize> = needs
@@ -383,161 +357,6 @@ pub(crate) fn parse_read_file_delivered_range(text: &str) -> Option<(usize, usiz
     Some((header_start, delivered_end, total))
 }
 
-/// Suggested `read_file` line chunk size sized to the worker's context window so follow-up reads
-/// fit cleanly without hitting per-call truncation.
-pub(crate) fn suggested_read_chunk_lines_for_ctx(worker_ctx: Option<u32>) -> usize {
-    match worker_ctx.filter(|&c| c > 0) {
-        Some(ctx) if ctx <= 12_288 => 100,
-        Some(ctx) if ctx <= 24_000 => 180,
-        _ => 250,
-    }
-}
-
-/// Parses an optional line-range suffix from a `target_files` entry:
-/// - `"games/pong/script.js:1-200"` -> `("games/pong/script.js", Some((1, 200)))`
-/// - `"games/pong/script.js:201-"`  -> `("games/pong/script.js", Some((201, 201 + SUBAGENT_TARGET_FILE_MAX_LINES - 1)))`
-/// - `"games/pong/script.js:42"`    -> `("games/pong/script.js", Some((42, 42)))`
-/// - `"games/pong/script.js"`       -> `("games/pong/script.js", None)`
-pub(crate) fn parse_target_file_spec(raw: &str) -> (String, Option<(usize, usize)>) {
-    let trimmed = raw.trim();
-    let Some((path_part, suffix)) = trimmed.rsplit_once(':') else {
-        return (trimmed.to_string(), None);
-    };
-    if path_part.is_empty() || suffix.is_empty() {
-        return (trimmed.to_string(), None);
-    }
-    if let Some((start_s, end_s)) = suffix.split_once('-') {
-        let Ok(start) = start_s.parse::<usize>() else {
-            return (trimmed.to_string(), None);
-        };
-        if start == 0 {
-            return (trimmed.to_string(), None);
-        }
-        let end = if end_s.is_empty() {
-            start.saturating_add(SUBAGENT_TARGET_FILE_MAX_LINES.saturating_sub(1))
-        } else if let Ok(parsed_end) = end_s.parse::<usize>() {
-            if parsed_end < start {
-                return (trimmed.to_string(), None);
-            }
-            parsed_end
-        } else {
-            return (trimmed.to_string(), None);
-        };
-        return (path_part.to_string(), Some((start, end)));
-    }
-    if let Ok(line) = suffix.parse::<usize>() {
-        if line >= 1 {
-            return (path_part.to_string(), Some((line, line)));
-        }
-    }
-    (trimmed.to_string(), None)
-}
-
-/// Result of rendering a subagent's Turn-0 prompt with worker-sized `target_files` attachments.
-#[derive(Debug, Clone)]
-pub(crate) struct RenderedSubagentPrompt {
-    pub prompt: String,
-    pub attachment_summaries: Vec<String>,
-    /// True when at least one file was attached and every attached file was delivered in full
-    /// without truncation or missing-file fallback (making tool-free single-shot safe on small peers).
-    pub all_attachments_complete: bool,
-}
-
-/// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`,
-/// returning both the prompt text and a compact per-file coverage summary for execution traces.
-pub(crate) fn render_subagent_user_prompt_with_summary(
-    base_prompt: &str,
-    attached_files: &[super::SubagentAttachedFile],
-    worker_ctx: Option<u32>,
-) -> RenderedSubagentPrompt {
-    if attached_files.is_empty() {
-        return RenderedSubagentPrompt {
-            prompt: base_prompt.to_string(),
-            attachment_summaries: Vec::new(),
-            all_attachments_complete: false,
-        };
-    }
-
-    let total_budget = subagent_target_files_budget_for_ctx(worker_ctx);
-    let needs: Vec<usize> = attached_files
-        .iter()
-        .map(|f| f.content.as_deref().map(|s| s.chars().count()).unwrap_or(0))
-        .collect();
-    let budgets = allocate_file_char_budgets(&needs, total_budget);
-    let chunk_lines = suggested_read_chunk_lines_for_ctx(worker_ctx);
-
-    let mut out = base_prompt.to_string();
-    let mut attachment_summaries = Vec::with_capacity(attached_files.len());
-    let mut all_attachments_complete = true;
-    for (file, (need, budget)) in attached_files.iter().zip(needs.into_iter().zip(budgets)) {
-        if let Some(ref content) = file.content {
-            let (snippet, clipped_by_budget) = if need > budget {
-                clip_chars_at_line_boundary(content, budget)
-            } else {
-                (content.clone(), false)
-            };
-            let delivered_range = parse_read_file_delivered_range(&snippet);
-            out.push_str(&format!("\n\n--- File: `{}` ---\n{snippet}\n", file.path));
-            if clipped_by_budget || file.truncated_by_tool {
-                all_attachments_complete = false;
-                if let Some((start, delivered_end, total)) = delivered_range {
-                    if delivered_end < total {
-                        let next_start = delivered_end.saturating_add(1);
-                        let next_end = next_start
-                            .saturating_add(chunk_lines.saturating_sub(1))
-                            .min(total);
-                        out.push_str(&format!(
-                            "[Note: `{}` was partially truncated to fit the initial attachment budget (delivered lines {start}-{delivered_end} of {total}). Call `read_file` with `start_line={next_start}`, `end_line={next_end}` to read the remaining lines.]\n",
-                            file.path
-                        ));
-                        attachment_summaries.push(format!(
-                            "{} ({start}-{delivered_end}/{total} truncated)",
-                            file.path
-                        ));
-                    } else {
-                        out.push_str(&format!(
-                            "[Note: `{}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n",
-                            file.path
-                        ));
-                        attachment_summaries.push(format!("{} (truncated)", file.path));
-                    }
-                } else {
-                    out.push_str(&format!(
-                        "[Note: `{}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n",
-                        file.path
-                    ));
-                    attachment_summaries.push(format!("{} (truncated)", file.path));
-                }
-            } else if let Some((start, delivered_end, total)) = delivered_range {
-                attachment_summaries
-                    .push(format!("{} ({start}-{delivered_end}/{total})", file.path));
-            } else {
-                attachment_summaries.push(format!("{} (full)", file.path));
-            }
-        } else if let Some(ref note) = file.status_note {
-            all_attachments_complete = false;
-            out.push_str(&format!("\n\n--- File: `{}` ({note}) ---\n", file.path));
-            attachment_summaries.push(format!("{} ({note})", file.path));
-        } else {
-            all_attachments_complete = false;
-        }
-    }
-    RenderedSubagentPrompt {
-        prompt: out,
-        attachment_summaries,
-        all_attachments_complete,
-    }
-}
-
-/// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`.
-pub(crate) fn render_subagent_user_prompt(
-    base_prompt: &str,
-    attached_files: &[super::SubagentAttachedFile],
-    worker_ctx: Option<u32>,
-) -> String {
-    render_subagent_user_prompt_with_summary(base_prompt, attached_files, worker_ctx).prompt
-}
-
 fn split_think_blocks(raw: &str) -> (String, String) {
     let lower = raw.to_ascii_lowercase();
     let tag_pairs = [("<think>", "</think>"), ("<|channel>thought", "<channel|>")];
@@ -615,8 +434,8 @@ fn split_think_blocks(raw: &str) -> (String, String) {
 }
 
 /// Strips `<think>...</think>` and Gemma 4 `<|channel>thought...<channel|>` reasoning blocks
-/// (including unclosed trailing blocks) from subagent outputs so chain-of-thought does not
-/// consume parent context or UI preview budgets.
+/// (including unclosed trailing blocks) from model outputs so chain-of-thought does not
+/// consume context or UI preview budgets.
 /// If a model only emitted reasoning and no visible final answer, falls back to a clearly labelled
 /// excerpt of the reasoning so the caller is not handed an empty string.
 pub fn strip_think_blocks(raw: &str) -> String {

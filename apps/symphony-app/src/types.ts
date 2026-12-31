@@ -183,7 +183,6 @@ export interface FoundationStatus {
   goals_count: number;
   code_exec_enabled: boolean;
   workspaces_count: number;
-  active_delegations: ActiveDelegationView[];
   android_runtime?: AndroidForegroundServiceState | null;
 }
 
@@ -601,46 +600,6 @@ export interface ActiveChatStreamSnapshot {
   events: MeshLiveChatEvent[];
 }
 
-export interface SubagentProgressUpdate {
-  call_id: string;
-  subagent_index: number;
-  total_subagents: number;
-  title: string;
-  allow_writes?: boolean;
-  status: "queued" | "running" | "tool_call" | "yielded" | "completed" | "failed" | string;
-  worker_display_name?: string | null;
-  model_id?: string | null;
-  tok_per_sec?: number | null;
-  duration_ms?: number | null;
-  tool_name?: string | null;
-  tool_detail?: string | null;
-  handoff_note?: string | null;
-  output_preview?: string | null;
-  turn?: number | null;
-  max_turns?: number | null;
-  tokens_generated?: number | null;
-}
-
-export interface LiveSubagentToolEntry {
-  tool_name: string;
-  detail: string;
-}
-
-export interface LiveSubagentState {
-  index: number;
-  title: string;
-  allow_writes: boolean;
-  status: "queued" | "running" | "yielded" | "completed" | "failed";
-  worker_display_name: string | null;
-  model_id: string | null;
-  tok_per_sec: number | null;
-  duration_ms: number | null;
-  current_tool: string | null;
-  handoff_note: string | null;
-  tools: LiveSubagentToolEntry[];
-  output_preview: string;
-}
-
 export interface SessionContextTool {
   name: string;
   category: string;
@@ -707,11 +666,6 @@ export type ChatToolEventPayload =
       duration_ms: number;
       output_preview: string;
       modified_files: string[];
-    }
-  | {
-      kind: "subagent_progress";
-      goal_id: string;
-      update: SubagentProgressUpdate;
     };
 
 export interface LiveToolCallItem {
@@ -724,7 +678,6 @@ export interface LiveToolCallItem {
   modified_files?: string[];
   is_skill?: boolean;
   job_id?: string;
-  subagents?: LiveSubagentState[];
 }
 
 export type LiveStreamBlock =
@@ -780,18 +733,6 @@ export interface GoalQuestionAnswerInput {
   question_id: string;
   selected_options: string[];
   custom_answer?: string | null;
-}
-
-export interface ActiveDelegationView {
-  goal_id: string;
-  goal_title: string;
-  task_id: string;
-  task_title: string;
-  worker_node_id: string;
-  worker_display_name: string;
-  is_remote_worker: boolean;
-  yield_handoffs: number;
-  started_at: string;
 }
 
 export type SkillScope = "builtin" | "global" | "workspace";
@@ -1144,7 +1085,7 @@ export type WebAction = "search" | "fetch";
 
 export type MemoryAction = "recall" | "save" | "delete";
 
-export type OrchestrationAction = "status" | "delegate" | "manage_goal";
+export type OrchestrationAction = "status" | "manage_goal";
 
 export type PermissionMatcher =
   | { kind: "file"; actions: FileAction[]; glob: string }

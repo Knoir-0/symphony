@@ -87,7 +87,6 @@ export const FALLBACK_STATUS: FoundationStatus = {
   goals_count: 0,
   code_exec_enabled: true,
   workspaces_count: 0,
-  active_delegations: [],
 };
 
 export const FALLBACK_FLEET: FleetOverviewSnapshot = {

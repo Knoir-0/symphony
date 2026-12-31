@@ -2744,7 +2744,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(gemma_off.ends_with("<|turn>model\n<|channel>thought\n<channel|>"));
 
         // Default (`None` / `Auto`) without `<|think|>` also closes the empty Gemma 4 thought channel
-        // so subagent turns do not emit stray `thought\n` tokens or burn decode budget.
+        // so non-thinking turns do not emit stray `thought\n` tokens or burn decode budget.
         let gemma_default = format_prompt_for_model("gemma-4-e4b-it-qat-ud-q4_k_xl", &msgs, None);
         assert!(!gemma_default.contains("<|think|>"));
         assert!(gemma_default.ends_with("<|turn>model\n<|channel>thought\n<channel|>"));

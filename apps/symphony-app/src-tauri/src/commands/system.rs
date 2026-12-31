@@ -13,7 +13,6 @@ use symphony_core::error_log::{
 use symphony_idle::{get_android_bridge_state, AndroidForegroundServiceState, IdleRuntimeStatus};
 use symphony_inference::{HardwareProfile, ResolvedLlamaBinary, SupervisorStatus};
 use symphony_mesh::{ElectedConductorView, IdleSharePreset};
-use symphony_orchestrator::ActiveDelegationView;
 use tauri::{AppHandle, State};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
@@ -56,7 +55,6 @@ pub struct FoundationStatusDto {
     pub goals_count: usize,
     pub code_exec_enabled: bool,
     pub workspaces_count: usize,
-    pub active_delegations: Vec<ActiveDelegationView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android_runtime: Option<AndroidForegroundServiceState>,
 }
@@ -112,7 +110,6 @@ async fn build_foundation_status(
         .or_else(|| supervisor.loaded_model_id.clone());
     update_android_notification_runtime_cache(online_peers_count, loaded_model_name);
     let workspaces_count = mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
-    let active_delegations = mesh.list_active_delegations().await;
     let code_exec_enabled = rt.code_exec_enabled();
 
     Ok(FoundationStatusDto {
@@ -144,7 +141,6 @@ async fn build_foundation_status(
         goals_count: goals.len(),
         code_exec_enabled,
         workspaces_count,
-        active_delegations,
         android_runtime: current_android_runtime_dto(),
     })
 }

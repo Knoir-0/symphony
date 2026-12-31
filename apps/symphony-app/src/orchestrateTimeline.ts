@@ -2,11 +2,9 @@ import type {
   AgentMessage,
   ChatToolEventPayload,
   LiveStreamBlock,
-  LiveSubagentState,
   LiveToolCallItem,
   MeshLiveChatEvent,
   SessionContextSnapshot,
-  SubagentProgressUpdate,
   ToolInvocationRecord,
 } from "./types";
 import { toLiveToolCallItem } from "./components/ToolCallsPanel";
@@ -313,91 +311,7 @@ export function applyLiveToolEvent(
     });
   }
 
-  if (payload.kind === "subagent_progress") {
-    const u = payload.update;
-    const suffix = u.call_id ? `:${u.call_id}` : "";
-    const matcher = u.call_id
-      ? (item: LiveToolCallItem) =>
-          item.id === u.call_id || item.id.endsWith(suffix)
-      : (item: LiveToolCallItem) =>
-          item.tool_name === "delegate_subtasks" && item.status === "running";
-    const updated = updateToolItemInLiveBlocks(blocks, matcher, (item) => ({
-      ...item,
-      subagents: mergeSubagentProgress(item.subagents ?? [], u),
-    }));
-    return updated ?? blocks;
-  }
-
   return blocks;
-}
-
-function mergeSubagentProgress(
-  existing: LiveSubagentState[],
-  u: SubagentProgressUpdate,
-): LiveSubagentState[] {
-  const next = [...existing];
-  const idx = next.findIndex((s) => s.index === u.subagent_index);
-  const prev: LiveSubagentState =
-    idx >= 0
-      ? next[idx]
-      : {
-          index: u.subagent_index,
-          title: u.title,
-          allow_writes: Boolean(u.allow_writes),
-          status: "queued",
-          worker_display_name: null,
-          model_id: null,
-          tok_per_sec: null,
-          duration_ms: null,
-          current_tool: null,
-          handoff_note: null,
-          tools: [],
-          output_preview: "",
-        };
-
-  const normalizedStatus: LiveSubagentState["status"] =
-    u.status === "completed"
-      ? "completed"
-      : u.status === "failed"
-        ? "failed"
-        : u.status === "yielded"
-          ? "yielded"
-          : u.status === "running" || u.status === "tool_call"
-            ? "running"
-            : prev.status;
-
-  const tools = [...prev.tools];
-  let currentTool = prev.current_tool;
-  if (u.status === "tool_call" && u.tool_name) {
-    const detail = u.tool_detail?.trim() ?? "";
-    currentTool = detail ? `${u.tool_name} ${detail}` : u.tool_name;
-    tools.push({ tool_name: u.tool_name, detail });
-  } else if (u.status === "completed" || u.status === "failed") {
-    currentTool = null;
-  }
-
-  const merged: LiveSubagentState = {
-    index: u.subagent_index,
-    title: u.title || prev.title,
-    allow_writes: u.allow_writes ?? prev.allow_writes,
-    status: normalizedStatus,
-    worker_display_name: u.worker_display_name ?? prev.worker_display_name,
-    model_id: u.model_id ?? prev.model_id,
-    tok_per_sec: u.tok_per_sec ?? prev.tok_per_sec,
-    duration_ms: u.duration_ms ?? prev.duration_ms,
-    current_tool: currentTool,
-    handoff_note: u.handoff_note ?? prev.handoff_note,
-    tools,
-    output_preview: u.output_preview ?? prev.output_preview,
-  };
-
-  if (idx >= 0) {
-    next[idx] = merged;
-  } else {
-    next.push(merged);
-    next.sort((a, b) => a.index - b.index);
-  }
-  return next;
 }
 
 /**
@@ -417,8 +331,7 @@ export function replayLiveStreamEvents(
       ev.kind === "tool_start" ||
       ev.kind === "tool_end" ||
       ev.kind === "tool_backgrounded" ||
-      ev.kind === "background_job_completed" ||
-      ev.kind === "subagent_progress"
+      ev.kind === "background_job_completed"
     ) {
       blocks = applyLiveToolEvent(blocks, ev);
     }

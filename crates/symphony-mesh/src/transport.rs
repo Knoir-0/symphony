@@ -44,7 +44,6 @@ use symphony_inference::{
     AgentChatMessage, ChatCompletionOptions, ChatMessageInput, PreemptibleCompletionOutcome,
     PreemptibleToolCompletionOutcome, ToolCallRequest, DEFAULT_SYSTEM_PROMPT,
 };
-use symphony_orchestrator::ActiveDelegationView;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -235,13 +234,6 @@ pub struct RemoteSubtaskRequest {
     pub model_id: Option<String>,
     #[serde(default)]
     pub temperature: Option<f32>,
-    /// Optional structured multi-turn conversation history (`AgentChatMessage`) for native tool-calling
-    /// and KV-cache prefix reuse across ReAct turns. When non-empty, takes precedence over `prompt`/`system_prompt`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub messages: Vec<AgentChatMessage>,
-    /// Optional OpenAI-format `tools` JSON schemas passed directly to `llama-server --jinja`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<serde_json::Value>,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -351,9 +343,6 @@ pub enum RemoteAgentChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
-    SubagentProgress {
-        update: symphony_orchestrator::SubagentProgressUpdate,
-    },
     Done {
         response: Box<symphony_inference::ChatTurnResponse>,
         #[serde(default)]
@@ -425,10 +414,6 @@ pub enum MeshLiveChatEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
-    SubagentProgress {
-        goal_id: Uuid,
-        update: symphony_orchestrator::SubagentProgressUpdate,
-    },
     BundleSynced {
         goal_id: Uuid,
     },
@@ -455,7 +440,6 @@ impl MeshLiveChatEvent {
             | Self::ToolEnd { goal_id, .. }
             | Self::ToolBackgrounded { goal_id, .. }
             | Self::BackgroundJobCompleted { goal_id, .. }
-            | Self::SubagentProgress { goal_id, .. }
             | Self::BundleSynced { goal_id }
             | Self::ReadStateUpdated { goal_id, .. }
             | Self::TurnFinished { goal_id, .. } => *goal_id,
@@ -576,10 +560,6 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         .route(
             "/mesh/v1/approvals/:approval_id/resolve",
             post(handle_mesh_resolve_permission_approval),
-        )
-        .route(
-            "/mesh/v1/orchestrator/delegations",
-            get(handle_mesh_list_delegations),
         )
         .route(
             "/mesh/v1/automations/sync-bundle",
@@ -1822,131 +1802,64 @@ async fn handle_remote_subtask(
     let runtime = inner.runtime.clone();
     let responder_node_id = cfg.node_id.to_string();
     let responder_display_name = cfg.display_name;
-    let use_structured_tools = !req.messages.is_empty() || !req.tools.is_empty();
 
-    if use_structured_tools {
-        let agent_messages = if !req.messages.is_empty() {
-            req.messages
-        } else {
-            let sys = req
-                .system_prompt
-                .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
-            vec![
-                AgentChatMessage::system(sys),
-                AgentChatMessage::user(req.prompt),
-            ]
-        };
-        let tools_opt = (!req.tools.is_empty()).then_some(req.tools);
+    let sys = req
+        .system_prompt
+        .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+    let messages = vec![
+        ChatMessageInput::text("system", sys),
+        ChatMessageInput::text("user", req.prompt),
+    ];
 
-        tokio::spawn(async move {
-            let tx_delta = tx.clone();
-            let res = runtime
-                .execute_preemptible_subtask_with_tools(
-                    req.task_id,
-                    req.lease_id,
-                    &agent_messages,
-                    tools_opt.as_deref(),
-                    ChatCompletionOptions::new()
-                        .with_model_hint(req.model_id)
-                        .with_temperature(req.temperature)
-                        .with_max_tokens(req.max_tokens)
-                        .with_thinking(req.thinking_level)
-                        .with_thought_budget(req.thought_budget_tokens)
-                        .with_cancel(Some(worker_client_cancel)),
-                    move |delta| {
-                        let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
-                            delta: delta.to_string(),
-                        });
+    tokio::spawn(async move {
+        let tx_delta = tx.clone();
+        let res = runtime
+            .execute_preemptible_subtask(
+                req.task_id,
+                req.lease_id,
+                &messages,
+                ChatCompletionOptions::new()
+                    .with_model_hint(req.model_id)
+                    .with_temperature(req.temperature)
+                    .with_max_tokens(req.max_tokens)
+                    .with_thinking(req.thinking_level)
+                    .with_thought_budget(req.thought_budget_tokens)
+                    .with_cancel(Some(worker_client_cancel)),
+                move |delta| {
+                    let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
+                        delta: delta.to_string(),
+                    });
+                },
+            )
+            .await;
+
+        match res {
+            Ok(PreemptibleCompletionOutcome::Completed(out)) => {
+                let _ = tx.send(RemoteSubtaskSseEvent::Completed {
+                    payload: RemoteChatDonePayload {
+                        content: out.content,
+                        tokens_generated: out.tokens_generated,
+                        tok_per_sec: out.tok_per_sec,
+                        model_id: out.model_id,
+                        responder_node_id,
+                        responder_display_name,
+                        tool_calls: Vec::new(),
+                        prompt_tokens: out.prompt_tokens,
+                        prefill_ms: out.prefill_ms,
+                        truncated: out.truncated,
                     },
-                )
-                .await;
-
-            match res {
-                Ok(PreemptibleToolCompletionOutcome::Completed(out)) => {
-                    let _ = tx.send(RemoteSubtaskSseEvent::Completed {
-                        payload: RemoteChatDonePayload {
-                            content: out.content,
-                            tokens_generated: out.tokens_generated,
-                            tok_per_sec: out.tok_per_sec,
-                            model_id: out.model_id,
-                            responder_node_id,
-                            responder_display_name,
-                            tool_calls: out.tool_calls,
-                            prompt_tokens: out.prompt_tokens,
-                            prefill_ms: out.prefill_ms,
-                            truncated: out.truncated,
-                        },
-                    });
-                }
-                Ok(PreemptibleToolCompletionOutcome::Yielded(event)) => {
-                    let _ = tx.send(RemoteSubtaskSseEvent::Yielded { event });
-                }
-                Err(err) => {
-                    let _ = tx.send(RemoteSubtaskSseEvent::Error {
-                        error: err.to_string(),
-                    });
-                }
+                });
             }
-        });
-    } else {
-        let sys = req
-            .system_prompt
-            .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
-        let messages = vec![
-            ChatMessageInput::text("system", sys),
-            ChatMessageInput::text("user", req.prompt),
-        ];
-
-        tokio::spawn(async move {
-            let tx_delta = tx.clone();
-            let res = runtime
-                .execute_preemptible_subtask(
-                    req.task_id,
-                    req.lease_id,
-                    &messages,
-                    ChatCompletionOptions::new()
-                        .with_model_hint(req.model_id)
-                        .with_temperature(req.temperature)
-                        .with_max_tokens(req.max_tokens)
-                        .with_thinking(req.thinking_level)
-                        .with_thought_budget(req.thought_budget_tokens)
-                        .with_cancel(Some(worker_client_cancel)),
-                    move |delta| {
-                        let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
-                            delta: delta.to_string(),
-                        });
-                    },
-                )
-                .await;
-
-            match res {
-                Ok(PreemptibleCompletionOutcome::Completed(out)) => {
-                    let _ = tx.send(RemoteSubtaskSseEvent::Completed {
-                        payload: RemoteChatDonePayload {
-                            content: out.content,
-                            tokens_generated: out.tokens_generated,
-                            tok_per_sec: out.tok_per_sec,
-                            model_id: out.model_id,
-                            responder_node_id,
-                            responder_display_name,
-                            tool_calls: Vec::new(),
-                            prompt_tokens: out.prompt_tokens,
-                            prefill_ms: out.prefill_ms,
-                            truncated: out.truncated,
-                        },
-                    });
-                }
-                Ok(PreemptibleCompletionOutcome::Yielded(event)) => {
-                    let _ = tx.send(RemoteSubtaskSseEvent::Yielded { event });
-                }
-                Err(err) => {
-                    let _ = tx.send(RemoteSubtaskSseEvent::Error {
-                        error: err.to_string(),
-                    });
-                }
+            Ok(PreemptibleCompletionOutcome::Yielded(event)) => {
+                let _ = tx.send(RemoteSubtaskSseEvent::Yielded { event });
             }
-        });
-    }
+            Err(err) => {
+                let _ = tx.send(RemoteSubtaskSseEvent::Error {
+                    error: err.to_string(),
+                });
+            }
+        }
+    });
 
     struct SseDisconnectGuard {
         cancel: CancellationToken,
@@ -2118,13 +2031,6 @@ async fn handle_mesh_resolve_permission_approval(
             other => mesh_err(StatusCode::INTERNAL_SERVER_ERROR, other),
         })?;
     Ok(Json(resolved))
-}
-
-async fn handle_mesh_list_delegations(
-    State(inner): State<Arc<MeshInner>>,
-) -> MeshApiResult<Vec<ActiveDelegationView>> {
-    let orch = inner.ensure_orchestrator();
-    Ok(Json(orch.list_active_delegations()))
 }
 
 async fn handle_mesh_sync_automation_bundle(

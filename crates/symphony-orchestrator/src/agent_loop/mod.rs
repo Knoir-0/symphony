@@ -30,7 +30,7 @@ use symphony_skills::{McpClientManager, SkillCatalog, ToolCategory, ToolFilter, 
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::engine::{ActiveDelegationView, BoxFuture, WorkspaceExecPort};
+use crate::engine::{BoxFuture, WorkspaceExecPort};
 
 use background_jobs::{
     build_backgroundable_tool_future, extract_background_flag, is_background_eligible,
@@ -42,73 +42,12 @@ use compaction::{
     nudge_threshold_tokens, CompactionTrigger, ContextUsageTracker,
 };
 pub use context::strip_think_blocks;
-pub(crate) use context::{
-    clip_chars_at_line_boundary, estimate_messages_tokens, normalize_rel_path,
-    parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
-    suggested_read_chunk_lines_for_ctx,
-};
+pub(crate) use context::normalize_rel_path;
 use context::{
     dedupe_turn_context_sections, extract_markdown_questions, push_user_notice,
     split_think_for_history, strip_think_blocks_for_history,
 };
-use tool_dispatch::{
-    await_with_subagent_progress, build_static_orchestration_guidance, dispatch_single_tool,
-    execute_delegate_subtasks, execute_get_mesh_status, execute_symphony_status,
-};
-
-async fn has_ready_remote_peer(delegation_port: Option<&Arc<dyn SubagentDelegationPort>>) -> bool {
-    let Some(port) = delegation_port else {
-        return false;
-    };
-    let Ok(report) = port.mesh_status().await else {
-        return false;
-    };
-    report.devices.iter().any(|d| {
-        d.node_id != report.local_node_id
-            && d.online
-            && d.available_for_work
-            && d.in_flight_slots < d.max_slots.max(1)
-    })
-}
-
-/// Live lifecycle & read-only tool activity update for an individual subagent inside a
-/// `delegate_subtasks` fan-out batch.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubagentProgressUpdate {
-    /// Parent `delegate_subtasks` tool `call_id`.
-    pub call_id: String,
-    /// 0-based index of this subagent in the batch.
-    pub subagent_index: usize,
-    /// Total number of subagents in this batch.
-    pub total_subagents: usize,
-    pub title: String,
-    #[serde(default)]
-    pub allow_writes: bool,
-    /// Lifecycle state: `"queued" | "running" | "tool_call" | "yielded" | "completed" | "failed"`.
-    pub status: String,
-    #[serde(default)]
-    pub worker_display_name: Option<String>,
-    #[serde(default)]
-    pub model_id: Option<String>,
-    #[serde(default)]
-    pub tok_per_sec: Option<f32>,
-    #[serde(default)]
-    pub duration_ms: Option<u64>,
-    #[serde(default)]
-    pub tool_name: Option<String>,
-    #[serde(default)]
-    pub tool_detail: Option<String>,
-    #[serde(default)]
-    pub handoff_note: Option<String>,
-    #[serde(default)]
-    pub output_preview: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_turns: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens_generated: Option<u32>,
-}
+use tool_dispatch::{dispatch_single_tool, execute_get_mesh_status, execute_symphony_status};
 
 /// Reserved internal `tool_invocations.tool_name` used to persist the system-loaded
 /// tools and skills snapshot for an Orchestrate session without a schema migration.
@@ -204,7 +143,6 @@ pub enum AgentLoopEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
-    SubagentProgress(SubagentProgressUpdate),
     ApprovalRequired {
         approval: PermissionApproval,
     },
@@ -232,8 +170,8 @@ pub struct AgentLoopConfig {
     pub include_xml_tool_guide: bool,
     /// Opt-in flag to expose outbound web tool (`web`).
     pub allow_web_tools: bool,
-    /// Grace period (in milliseconds) before eligible long-running tools (`delegate_subtasks`,
-    /// `delegate_subtasks`, `mcp__*`, and slow web calls)
+    /// Grace period (in milliseconds) before eligible long-running tools (`run_command`,
+    /// `mcp__*`, and slow web calls)
     /// automatically detach into a background job and return a `job_id`.
     /// `None` uses [`DEFAULT_BACKGROUND_TOOL_GRACE_MS`] (4000ms); `Some(0)` disables
     /// auto-detaching (only explicit `background: true` detaches).
@@ -249,9 +187,6 @@ pub struct AgentLoopConfig {
 
 /// Default grace period before long-running tools detach to a background job.
 pub const DEFAULT_BACKGROUND_TOOL_GRACE_MS: u64 = 4_000;
-
-/// Maximum number of subtasks accepted in a single `delegate_subtasks` invocation.
-pub const MAX_DELEGATED_SUBTASKS: usize = 24;
 
 const MAX_CONSECUTIVE_DUPLICATE_TURNS: usize = 3;
 const SAME_FILE_READ_NUDGE_THRESHOLD: usize = 8;
@@ -297,85 +232,6 @@ pub trait AgentLlmPort: Send + Sync {
     }
 }
 
-/// Raw `target_files` read snapshot carried on a [`SubagentTaskSpec`] so each selected worker
-/// receives file attachments budgeted to *its own* context window (e.g. 65K desktop gets full
-/// files while an 8K mobile peer gets right-sized chunks).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubagentAttachedFile {
-    pub path: String,
-    #[serde(default)]
-    pub content: Option<String>,
-    #[serde(default)]
-    pub truncated_by_tool: bool,
-    #[serde(default)]
-    pub status_note: Option<String>,
-}
-
-/// Specification for a single subagent task fanned out by the `delegate_subtasks` tool.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubagentTaskSpec {
-    pub title: String,
-    pub system_prompt: String,
-    pub user_prompt: String,
-    /// Optional workspace + worktree context enabling bounded tool calls inside the subagent.
-    #[serde(default)]
-    pub workspace: Option<RegisteredWorkspace>,
-    #[serde(default)]
-    pub worktree_path: Option<String>,
-    /// Opt-in flag enabling scoped `edit_file`/`write_file` tools for subagents promoted to write.
-    #[serde(default)]
-    pub allow_writes: bool,
-    /// Normalized workspace-relative file paths this write-enabled Coder subagent exclusively owns.
-    #[serde(default)]
-    pub owned_target_files: Vec<String>,
-    /// When `true` (e.g. `delegate_subtasks` running in the background while the parent Conductor
-    /// continues local work), queue subtasks onto eligible remote mesh workers instead of falling
-    /// back onto the local Conductor and thrashing its KV cache while remote workers are busy.
-    #[serde(default)]
-    pub prefer_remote_workers: bool,
-    /// Original un-attached user prompt, paired with `attached_files` for per-worker Turn-0 sizing.
-    #[serde(default)]
-    pub base_user_prompt: Option<String>,
-    /// Pre-read target file snapshots rendered at dispatch time against the selected worker's context.
-    #[serde(default)]
-    pub attached_files: Vec<SubagentAttachedFile>,
-    /// Local Conductor's active context window (if known), used when a subtask runs locally.
-    #[serde(default)]
-    pub local_context_length: Option<u32>,
-    /// Optional explicit single-shot hint: when `Some(true)`, omits workspace tool schemas and
-    /// runs a single-turn completion against the attached context (saving prefill tokens on small peers).
-    #[serde(default)]
-    pub single_shot: Option<bool>,
-}
-
-/// Completed result returned by a subagent worker for `delegate_subtasks`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubagentTaskResult {
-    pub title: String,
-    #[serde(default)]
-    pub allow_writes: bool,
-    pub content: String,
-    pub responder_display_name: String,
-    pub model_id: String,
-    pub tok_per_sec: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefill_ms: Option<u64>,
-    #[serde(default)]
-    pub truncated: bool,
-    #[serde(default)]
-    pub modified_files: Vec<String>,
-    #[serde(default)]
-    pub routing_notes: Vec<String>,
-    #[serde(default)]
-    pub turn_history: Vec<String>,
-    #[serde(default)]
-    pub attachment_summary: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yielded_partial_output: Option<String>,
-}
-
 /// Snapshot of a single paired or online device in the Symphony LAN mesh.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshDeviceStatus {
@@ -399,54 +255,25 @@ pub struct MeshDeviceStatus {
     pub peak_silicon_temp_c: Option<f32>,
     #[serde(default)]
     pub battery_temp_c: Option<f32>,
-    pub in_flight_slots: usize,
-    pub max_slots: usize,
-    /// Empirical runtime profile observed for `(node_id, loaded_model)` across prior subtasks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_profile: Option<symphony_core::domain::PeerModelProfile>,
 }
 
-/// Live snapshot of the Symphony LAN mesh returned by `SubagentDelegationPort::mesh_status`.
+/// Live snapshot of the Symphony LAN mesh returned by `MeshStatusPort::mesh_status`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshStatusReport {
     pub local_node_id: String,
     pub local_display_name: String,
     pub devices: Vec<MeshDeviceStatus>,
-    pub active_delegations: Vec<ActiveDelegationView>,
 }
 
-/// Port enabling any ReAct agent loop (such as Workspace Chat) to inspect mesh fleet status,
-/// fan out parallel subagents across connected LAN devices, or manage Autonomous Coding Goals.
-pub trait SubagentDelegationPort: Send + Sync {
-    fn delegate_subtasks(
-        &self,
-        subtasks: Vec<SubagentTaskSpec>,
-    ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>>;
-
-    /// Variant of [`delegate_subtasks`] that streams live per-subagent lifecycle, tool-call, and
-    /// preemption-handoff updates over `progress_tx`.
-    fn delegate_subtasks_with_progress(
-        &self,
-        subtasks: Vec<SubagentTaskSpec>,
-        call_id: String,
-        progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
-    ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-        let _ = (call_id, progress_tx);
-        self.delegate_subtasks(subtasks)
-    }
-
-    /// Returns a live snapshot of connected/paired mesh devices, telemetry, slot load, and active delegations.
+/// Port enabling any ReAct agent loop (such as Workspace Chat) to inspect mesh fleet status.
+pub trait MeshStatusPort: Send + Sync {
+    /// Returns a live snapshot of connected/paired mesh devices, telemetry, and slot load.
     fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
         Box::pin(async {
             Err(SymphonyError::Orchestration(
-                "mesh_status is not implemented on this SubagentDelegationPort".into(),
+                "mesh_status is not implemented on this MeshStatusPort".into(),
             ))
         })
-    }
-
-    /// Returns currently executing subtask delegations across active goals.
-    fn active_delegations(&self) -> Vec<ActiveDelegationView> {
-        Vec::new()
     }
 
     /// Returns the local node identity `(node_id, display_name)` if available.
@@ -474,7 +301,7 @@ pub struct AgentLoopContext<'a> {
     pub tool_registry: &'a ToolRegistry,
     pub skill_catalog: &'a SkillCatalog,
     pub mcp_manager: Option<&'a McpClientManager>,
-    pub delegation_port: Option<Arc<dyn SubagentDelegationPort>>,
+    pub mesh_status_port: Option<Arc<dyn MeshStatusPort>>,
     pub approval_waiter: Option<Arc<dyn ApprovalWaiterPort>>,
     pub cancel_token: Option<CancellationToken>,
 }
@@ -483,7 +310,7 @@ pub struct AgentLoopContext<'a> {
 ///
 /// - Injects progressive-disclosure `SKILL.md` index (on-demand via `load_skill`) + workspace memories.
 /// - Dispatches `load_skill`, `memories`, `memory`, `mcp__*`, and built-in `symphony-exec` tools.
-/// - Optionally wires a [`SubagentDelegationPort`] and [`CancellationToken`] via [`AgentLoopContext`].
+/// - Optionally wires a [`MeshStatusPort`] and [`CancellationToken`] via [`AgentLoopContext`].
 /// - Persists every tool invocation in SQLite (`tool_invocations`) and emits `AgentLoopEvent`s for live UI traces.
 /// - Guards against infinite duplicate tool-call loops and enforces `max_turns`.
 pub async fn run_agent_loop<F>(
@@ -504,7 +331,7 @@ where
         tool_registry,
         skill_catalog,
         mcp_manager,
-        delegation_port,
+        mesh_status_port,
         approval_waiter,
         cancel_token,
     } = ctx;
@@ -523,7 +350,7 @@ where
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         read_only: config.read_only,
         allow_web_tools: config.allow_web_tools,
-        allow_delegation: delegation_port.is_some(),
+        allow_orchestration: mesh_status_port.is_some(),
         allowed_permissions: None,
     });
     if is_android_hosted || symphony_exec::is_saf_tree_uri(&config.workspace.root_path) {
@@ -580,9 +407,9 @@ where
         .any(|name| is_background_eligible(name, &Value::Null, true, 0))
     {
         let bg_list = if allowed_tool_names.contains("run_command") {
-            "`run_command`, `delegate_subtasks`, `web`, `mcp__*`"
+            "`run_command`, `web`, `mcp__*`"
         } else {
-            "`delegate_subtasks`, `web`, `mcp__*`"
+            "`web`, `mcp__*`"
         };
         enriched_system.push_str(&format!(
             "\n\nBackground Tool Execution: Long-running tools ({bg_list}) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes."
@@ -593,15 +420,6 @@ where
         enriched_system.push_str(
             "\n\nAsking the User (Clarifying Questions): When requirements are ambiguous or you need explicit user choices before proceeding, append a `questions` fenced block at the very end of your response (1–5 questions). Use a numbered list for questions (add `[multi]` for multi-select) and `- Option — optional short description` bullets for choices (omit bullets for free-text):\n```questions\n1. Which approach do you prefer?\n   - Option A (Recommended) — short reason\n   - Option B — alternative tradeoff\n2. Which extras should we include? [multi]\n   - Feature X\n   - Feature Y\n```\nThe UI renders this block as an interactive question card; keep any context or plan in normal markdown above it.",
         );
-    }
-
-    if delegation_port.is_some() {
-        if let Some(static_orch) =
-            build_static_orchestration_guidance(&allowed_tool_names, config.read_only)
-        {
-            enriched_system.push_str("\n\n");
-            enriched_system.push_str(&static_orch);
-        }
     }
 
     let mut messages = Vec::with_capacity(history_messages.len() + 2);
@@ -817,8 +635,6 @@ where
         .background_tool_grace_ms
         .unwrap_or(DEFAULT_BACKGROUND_TOOL_GRACE_MS);
     let mut job_manager = BackgroundJobManager::new();
-    let (subagent_progress_tx, mut subagent_progress_rx) =
-        tokio::sync::mpsc::unbounded_channel::<SubagentProgressUpdate>();
     let mut total_tokens = 0u32;
     let mut last_tps = 0.0f32;
     let mut last_model_id = "local-model".to_string();
@@ -858,7 +674,6 @@ where
                     &openai_tools,
                     &modified_files,
                     &loaded_skills,
-                    &mut subagent_progress_rx,
                     &cancel_token,
                     &mut on_event,
                 )
@@ -886,8 +701,7 @@ where
             break;
         }
 
-        // Deliver any buffered subagent progress and background jobs that finished before the next LLM turn.
-        job_manager.drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
+        // Deliver any background jobs that finished before the next LLM turn.
         job_manager.drain_completed_into_messages(
             config,
             store,
@@ -901,9 +715,7 @@ where
         let turn = turns_used;
         let llm_attempt = await_cancellable_llm_turn(
             llm_port.complete_turn(messages.clone(), openai_tools.clone()),
-            &mut subagent_progress_rx,
             &cancel_token,
-            &mut on_event,
         )
         .await;
         let out = match llm_attempt {
@@ -938,7 +750,6 @@ where
                         &openai_tools,
                         &modified_files,
                         &loaded_skills,
-                        &mut subagent_progress_rx,
                         &cancel_token,
                         &mut on_event,
                     )
@@ -1025,7 +836,6 @@ where
                             &openai_tools,
                             &modified_files,
                             &loaded_skills,
-                            &mut subagent_progress_rx,
                             &cancel_token,
                             &mut on_event,
                         )
@@ -1113,7 +923,6 @@ where
                         store,
                         &mut modified_files,
                         &mut tool_calls_executed,
-                        &mut subagent_progress_rx,
                         &mut on_event,
                     ) => notices,
                 };
@@ -1415,17 +1224,13 @@ where
                     }
 
                     let can_background_call =
-                        is_background_eligible(&call.name, &call.arguments, explicit_bg, grace_ms)
-                            && (call.name != "delegate_subtasks"
-                                || has_ready_remote_peer(delegation_port.as_ref()).await);
+                        is_background_eligible(&call.name, &call.arguments, explicit_bg, grace_ms);
                     if can_background_call {
                         if let Some(bg_fut) = build_backgroundable_tool_future(
                             config,
                             call,
                             exec_port,
                             mcp_manager,
-                            delegation_port.as_ref(),
-                            Some(subagent_progress_tx.clone()),
                         ) {
                             let pending =
                                 job_manager.start_task(call.name.clone(), args_json, bg_fut);
@@ -1443,7 +1248,7 @@ where
                         }
                     }
 
-                    // Non-backgroundable concurrent-safe read tool (symphony_status, delegate_subtasks, or exec_port read).
+                    // Non-backgroundable concurrent-safe read tool (symphony_status, memory, or exec_port read).
                     if call.name == "symphony_status" {
                         let scope = call
                             .arguments
@@ -1453,7 +1258,7 @@ where
                             .trim()
                             .to_string();
                         if scope == "mesh" {
-                            if let Some(port) = delegation_port.as_ref() {
+                            if let Some(port) = mesh_status_port.as_ref() {
                                 let port = Arc::clone(port);
                                 let args = call.arguments.clone();
                                 batch_futs.push(Box::pin(async move {
@@ -1474,48 +1279,12 @@ where
                             let out = execute_symphony_status(
                                 store,
                                 config,
-                                delegation_port.as_ref(),
+                                mesh_status_port.as_ref(),
                                 &call.arguments,
                             )
                             .await;
                             batch_futs
                                 .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
-                        }
-                    } else if call.name == "delegate_subtasks" {
-                        let clean_args = strip_background_arg(&call.arguments);
-                        if let Some(port) = delegation_port.as_ref() {
-                            let port = Arc::clone(port);
-                            let exec_clone = Arc::clone(exec_port);
-                            let workspace = config.workspace.clone();
-                            let worktree_path = config.worktree_path.clone();
-                            let parent_context_length = config.context_length;
-                            let session_read_only = config.read_only;
-                            let call_id = call.id.clone();
-                            let progress_tx = Some(subagent_progress_tx.clone());
-                            batch_futs.push(Box::pin(async move {
-                                let out = execute_delegate_subtasks(
-                                    port,
-                                    exec_clone,
-                                    workspace,
-                                    worktree_path,
-                                    clean_args,
-                                    parent_context_length,
-                                    session_read_only,
-                                    false,
-                                    call_id,
-                                    progress_tx,
-                                )
-                                .await;
-                                BatchCallOutcome::Finished(out)
-                            }));
-                        } else {
-                            batch_futs.push(Box::pin(async move {
-                                BatchCallOutcome::Finished(ToolExecutionOutput::err(
-                                    "delegate_subtasks",
-                                    "mesh subagent delegation is not enabled in this session",
-                                    0,
-                                ))
-                            }));
                         }
                     } else if canon_name == "memories" {
                         let out = tool_dispatch::execute_memories_tool(
@@ -1598,11 +1367,7 @@ where
                         cancelled_in_tools = true;
                         break;
                     }
-                    res = await_with_subagent_progress(
-                        join_all(batch_futs),
-                        &mut subagent_progress_rx,
-                        &mut on_event,
-                    ) => res,
+                    res = join_all(batch_futs) => res,
                 };
                 for (call, outcome) in batch.calls.iter().zip(outcomes) {
                     record_call_outcome(
@@ -1674,8 +1439,7 @@ where
                             &call.arguments,
                             explicit_bg,
                             grace_ms,
-                        ) && (call.name != "delegate_subtasks"
-                            || has_ready_remote_peer(delegation_port.as_ref()).await);
+                        );
                         if allowed_tool_names.contains(&canon_name)
                             && serial_bg_allowed
                             && can_background_serial
@@ -1685,8 +1449,6 @@ where
                                 call,
                                 exec_port,
                                 mcp_manager,
-                                delegation_port.as_ref(),
-                                Some(subagent_progress_tx.clone()),
                             ) {
                                 let args_json = serde_json::to_string(&call.arguments)
                                     .unwrap_or_else(|_| "{}".into());
@@ -1707,11 +1469,7 @@ where
                                         cancelled_in_tools = true;
                                         break;
                                     }
-                                    res = await_with_subagent_progress(
-                                        pending.await_with_grace(explicit_bg, grace_ms),
-                                        &mut subagent_progress_rx,
-                                        &mut on_event,
-                                    ) => res,
+                                    res = pending.await_with_grace(explicit_bg, grace_ms) => res,
                                 };
                                 match resolution {
                                     PendingResolution::Finished(out) => {
@@ -1749,7 +1507,7 @@ where
                                         tool_registry,
                                         skill_catalog,
                                         mcp_manager,
-                                        delegation_port.as_ref(),
+                                        mesh_status_port.as_ref(),
                                         approval_waiter.as_ref(),
                                         &mut loaded_skills,
                                         &mut approval_paused,
@@ -1796,7 +1554,7 @@ where
                                     tool_registry,
                                     skill_catalog,
                                     mcp_manager,
-                                    delegation_port.as_ref(),
+                                    mesh_status_port.as_ref(),
                                     approval_waiter.as_ref(),
                                     &mut loaded_skills,
                                     &mut approval_paused,
@@ -1971,7 +1729,6 @@ where
                     &openai_tools,
                     &modified_files,
                     &loaded_skills,
-                    &mut subagent_progress_rx,
                     &cancel_token,
                     &mut on_event,
                 )
@@ -2044,7 +1801,6 @@ where
                     &openai_tools,
                     &modified_files,
                     &loaded_skills,
-                    &mut subagent_progress_rx,
                     &cancel_token,
                     &mut on_event,
                 )
@@ -2169,9 +1925,7 @@ where
 
             let wrap_attempt = await_cancellable_llm_turn(
                 llm_port.complete_turn(messages.clone(), vec![]),
-                &mut subagent_progress_rx,
                 &cancel_token,
-                &mut on_event,
             )
             .await;
             let wrap_out = match wrap_attempt {
@@ -2254,7 +2008,6 @@ where
         }
     }
 
-    job_manager.drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
     if job_manager.has_running_jobs() {
         let abort_reason = if cancel_token.is_cancelled() {
             "Cancelled by user."
@@ -2338,25 +2091,15 @@ where
 /// Awaits an LLM turn while racing against `cancel_token`. When cancellation fires, grants the
 /// in-flight future a brief grace window (`150ms`) to unwind its SSE stream and return any partial
 /// reasoning/prose already emitted so interjections never lose mid-stream context.
-async fn await_cancellable_llm_turn<F>(
-    fut: BoxFuture<'_, Result<ToolChatCompletionOutput>>,
-    subagent_progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
+async fn await_cancellable_llm_turn(
+    mut fut: BoxFuture<'_, Result<ToolChatCompletionOutput>>,
     cancel_token: &CancellationToken,
-    on_event: &mut F,
-) -> Option<Result<ToolChatCompletionOutput>>
-where
-    F: FnMut(AgentLoopEvent) + Send,
-{
-    let mut llm_fut = Box::pin(await_with_subagent_progress(
-        fut,
-        subagent_progress_rx,
-        on_event,
-    ));
+) -> Option<Result<ToolChatCompletionOutput>> {
     tokio::select! {
         biased;
-        res = &mut llm_fut => Some(res),
+        res = &mut fut => Some(res),
         _ = cancel_token.cancelled() => {
-            tokio::time::timeout(std::time::Duration::from_millis(150), &mut llm_fut)
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut fut)
                 .await
                 .ok()
         }

@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use symphony_core::permissions::{
     PermissionRuleInput, PermissionScopeLevel, TrustProfile, TrustProfileState,
 };
 use symphony_core::{Result, SymphonyError};
-use symphony_orchestrator::{ActiveDelegationView, OrchestratorEngine};
+use symphony_orchestrator::OrchestratorEngine;
 use uuid::Uuid;
 
 use crate::transport::{format_reqwest_error, ResolvePermissionApprovalMeshRequest};
@@ -157,54 +156,6 @@ impl MeshManager {
             }
         }
         Ok(list)
-    }
-
-    async fn resolve_remote_conductor_peer(&self) -> Result<Option<(NodeId, SocketAddr)>> {
-        let overview = self.fleet_overview().await?;
-        let Some(elected) = overview.elected_conductor else {
-            return Ok(None);
-        };
-        if elected.is_local {
-            return Ok(None);
-        }
-        let remote_id = NodeId::new(&elected.node_id)?;
-        if !self.inner.peer_allows_workspace_sync(&remote_id) {
-            return Ok(None);
-        }
-        let addr = self.inner.live_peers.read().ok().and_then(|g| {
-            g.get(&remote_id)
-                .filter(|p| p.online && p.remote_sync_scope.allows_workspaces())
-                .map(|p| p.endpoint)
-        });
-        Ok(addr.map(|ep| (remote_id, ep)))
-    }
-
-    /// Lists active worker delegations across local orchestrator or remote elected Conductor (`PLAN.md` §8.1).
-    pub async fn list_active_delegations(&self) -> Vec<ActiveDelegationView> {
-        let mut out = self.inner.ensure_orchestrator().list_active_delegations();
-        if let Ok(Some((conductor_id, addr))) = self.resolve_remote_conductor_peer().await {
-            if let Ok(ident) = self.inner.current_identity() {
-                if let Ok((client, base_url)) =
-                    build_mtls_http_client(&ident, Some(&conductor_id), addr)
-                {
-                    if let Ok(resp) = client
-                        .get(format!("{base_url}/mesh/v1/orchestrator/delegations"))
-                        .timeout(Duration::from_secs(2))
-                        .send()
-                        .await
-                    {
-                        if let Ok(remote) = resp.json::<Vec<ActiveDelegationView>>().await {
-                            for item in remote {
-                                if !out.iter().any(|x| x.task_id == item.task_id) {
-                                    out.push(item);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        out
     }
 
     pub fn list_goal_questions(&self, goal_id: Uuid) -> Result<Vec<GoalQuestion>> {

@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::SymphonyStore;
 use symphony_inference::{AgentChatMessage, ToolChatCompletionOutput};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::WorkspaceExecPort;
@@ -17,7 +16,6 @@ use super::context::{
 };
 use super::{
     await_cancellable_llm_turn, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
-    SubagentProgressUpdate,
 };
 
 /// Context usage percentage at which the agent receives a gentle nudge to wrap up or call `compact`.
@@ -468,7 +466,6 @@ pub(super) async fn execute_compaction_handoff<F>(
     openai_tools: &[Value],
     modified_files: &[String],
     loaded_skills: &[String],
-    subagent_progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
     cancel_token: &CancellationToken,
     on_event: &mut F,
 ) -> std::result::Result<Option<CompactionOutcome>, String>
@@ -567,9 +564,7 @@ where
 
     let llm_res = await_cancellable_llm_turn(
         llm_port.complete_internal(sum_messages),
-        subagent_progress_rx,
         cancel_token,
-        on_event,
     )
     .await;
 
@@ -971,7 +966,7 @@ mod tests {
                 tool_registry: &registry,
                 skill_catalog: &catalog,
                 mcp_manager: None,
-                delegation_port: None,
+                mesh_status_port: None,
                 approval_waiter: None,
                 cancel_token: None,
             },
@@ -1119,7 +1114,7 @@ mod tests {
                 tool_registry: &registry,
                 skill_catalog: &catalog,
                 mcp_manager: None,
-                delegation_port: None,
+                mesh_status_port: None,
                 approval_waiter: None,
                 cancel_token: None,
             },

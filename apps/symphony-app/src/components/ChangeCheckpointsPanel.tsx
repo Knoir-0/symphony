@@ -292,7 +292,6 @@ export function ChangeCheckpointsPanel({
           const cpReverted = cp.status === "reverted";
           const cpAdd = cp.files.reduce((s, f) => s + f.additions, 0);
           const cpDel = cp.files.reduce((s, f) => s + f.deletions, 0);
-          const isSubagent = cp.agent_role === "subagent";
 
           return (
             <div key={cp.id} className={cpReverted ? "opacity-60" : ""}>
@@ -313,13 +312,7 @@ export function ChangeCheckpointsPanel({
                       aria-hidden="true"
                     />
                   )}
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md border text-[0.6875rem] font-medium shrink-0 ${
-                      isSubagent
-                        ? "border-violet-400/35 bg-violet-500/15 text-violet-200"
-                        : "border-zinc-800 bg-zinc-900 text-zinc-300"
-                    }`}
-                  >
+                  <span className="px-1.5 py-0.5 rounded-md border text-[0.6875rem] font-medium shrink-0 border-zinc-800 bg-zinc-900 text-zinc-300">
                     {cp.agent_label}
                   </span>
                   <span

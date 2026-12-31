@@ -47,7 +47,7 @@ pub struct ToolDefinition {
     pub parameters_schema: Value,
     pub permissions: Vec<ToolPermission>,
     /// Whether this tool is available in read-only/Plan mode (its `permissions` only require
-    /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
+    /// `Read`/`Network`; multi-action tools like `file` and `memory` gate
     /// mutating actions per-action via `PermissionPolicy`).
     pub read_only: bool,
     pub requires_code_exec: bool,
@@ -92,13 +92,13 @@ impl ToolDefinition {
 #[derive(Debug, Clone, Default)]
 pub struct ToolFilter {
     /// Whether this tool is available in read-only/Plan mode (its `permissions` only require
-    /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
+    /// `Read`/`Network`; multi-action tools like `file` and `memory` gate
     /// mutating actions per-action via `PermissionPolicy`).
     pub read_only: bool,
     /// When `false`, outbound web tool (`web`) is hidden.
     pub allow_web_tools: bool,
-    /// When `false`, orchestration tools (`symphony_status`, `delegate_subtasks`) are hidden.
-    pub allow_delegation: bool,
+    /// When `false`, orchestration tools (`symphony_status`) are hidden.
+    pub allow_orchestration: bool,
     /// Optional explicit set of permitted [`ToolPermission`] capabilities.
     /// When `None`, the allowed set is derived from `read_only` and `allow_web_tools`.
     pub allowed_permissions: Option<Vec<ToolPermission>>,
@@ -159,13 +159,13 @@ impl ToolRegistry {
         self.tools_for_filter(&ToolFilter {
             read_only: read_only_only,
             allow_web_tools: false,
-            allow_delegation: true,
+            allow_orchestration: true,
             allowed_permissions: None,
         })
     }
 
     /// Returns tools permitted under a full [`ToolFilter`] policy (granular permissions,
-    /// read-only mode, web opt-in, and delegation availability).
+    /// read-only mode, web opt-in, and orchestration availability).
     pub fn tools_for_filter(&self, filter: &ToolFilter) -> Vec<ToolDefinition> {
         let effective_permissions: Vec<ToolPermission> =
             if let Some(explicit) = &filter.allowed_permissions {
@@ -189,7 +189,7 @@ impl ToolRegistry {
                 if !t.enabled {
                     return false;
                 }
-                if !filter.allow_delegation && t.category == ToolCategory::Orchestration {
+                if !filter.allow_orchestration && t.category == ToolCategory::Orchestration {
                     return false;
                 }
                 t.has_required_permissions(&effective_permissions)
@@ -783,60 +783,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "include_offline": { "type": "boolean", "description": "For 'mesh': include paired offline devices (default true)." },
                     "include_all_workspaces": { "type": "boolean", "description": "For 'workspace': list other registered workspaces (default true)." }
-                }
-            }),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: false,
-            enabled: true,
-            mcp_server: None,
-            custom_tool_path: None,
-        },
-        ToolDefinition {
-            name: "delegate_subtasks".into(),
-            description: "Run 1 to 24 self-contained, fresh-context subagents for independent subtasks and return their combined outputs. Use this for noisy multi-file exploration, codebase audits/reviews, comparisons, or independent scoped work that would otherwise clutter the main conversation context. Keep quick 1-2 file reads inline, and prefer a few well-scoped subtasks over many tiny ones. Subagents are read-only by default; in writable Agent sessions, set `allow_writes: true` with disjoint `target_files` to grant scoped `file` (`write`/`edit`) access to those files. Long delegations may detach to a background job and return a job_id.".into(),
-            category: ToolCategory::Orchestration,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["subtasks"],
-                "properties": {
-                    "background": {
-                        "type": "boolean",
-                        "description": "If true, request running subagents in the background so you can continue working while they run."
-                    },
-                    "allow_writes": {
-                        "type": "boolean",
-                        "description": "Optional batch default (default false). In writable Agent sessions, setting true grants scoped file write/edit access to each subtask's disjoint target_files."
-                    },
-                    "single_shot": {
-                        "type": "boolean",
-                        "description": "Optional batch default. When true on read-only subtasks with self-contained target_files, omits workspace tool schemas for a faster single-turn response."
-                    },
-                    "subtasks": {
-                        "type": "array",
-                        "description": "1 to 24 self-contained subtasks to run in fresh isolated contexts.",
-                        "items": {
-                            "type": "object",
-                            "required": ["title", "prompt"],
-                            "properties": {
-                                "title": { "type": "string", "description": "Short subtask title." },
-                                "allow_writes": {
-                                    "type": "boolean",
-                                    "description": "Optional per-subtask override (default false). When true in a writable Agent session with non-empty disjoint target_files, promotes this subagent from read-only to scoped file write/edit."
-                                },
-                                "single_shot": {
-                                    "type": "boolean",
-                                    "description": "Optional. When true on a read-only subtask, disables workspace tool schemas and runs a single-turn response against attached target_files."
-                                },
-                                "prompt": { "type": "string", "description": "Self-contained instructions for the subagent." },
-                                "target_files": {
-                                    "type": "array",
-                                    "items": { "type": "string" },
-                                    "description": "Optional workspace-relative file paths to read and attach as context (supports optional line ranges like 'src/app.js:1-200'; required and must be disjoint across write-enabled subtasks)."
-                                }
-                            }
-                        }
-                    }
                 }
             }),
             permissions: vec![ToolPermission::Read],

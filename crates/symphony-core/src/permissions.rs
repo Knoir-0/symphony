@@ -109,7 +109,6 @@ impl MemoryAction {
 #[serde(rename_all = "snake_case")]
 pub enum OrchestrationAction {
     Status,
-    Delegate,
     ManageGoal,
 }
 
@@ -117,7 +116,6 @@ impl OrchestrationAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Status => "status",
-            Self::Delegate => "delegate",
             Self::ManageGoal => "manage_goal",
         }
     }
@@ -488,11 +486,6 @@ pub enum PolicyPreset {
     Agent,
     /// Autonomous Goal executing in an isolated worktree (pauses on `Ask`).
     AutonomousGoal,
-    /// Delegated subagent with optional disjoint file write ownership.
-    Subagent {
-        allow_writes: bool,
-        owned_files: Vec<String>,
-    },
 }
 
 /// Detailed result of evaluating a [`ToolInvocation`] against a [`PermissionPolicy`].
@@ -541,21 +534,20 @@ pub struct PermissionPolicy {
     pub global_rules: Vec<PermissionRule>,
     pub workspace_rules: Vec<PermissionRule>,
     pub session_rules: Vec<PermissionRule>,
-    /// When `false` (e.g. non-interactive subagents that cannot prompt directly),
+    /// When `false` (e.g. non-interactive sessions that cannot prompt directly),
     /// any `Ask` decision is downgraded to `Deny`.
     pub interactive: bool,
 }
 
 impl PermissionPolicy {
     pub fn from_preset(preset: PolicyPreset) -> Self {
-        let interactive = !matches!(preset, PolicyPreset::Subagent { .. });
         Self {
             preset,
             trust_profile: TrustProfile::Strict,
             global_rules: Vec::new(),
             workspace_rules: Vec::new(),
             session_rules: Vec::new(),
-            interactive,
+            interactive: true,
         }
     }
 
@@ -623,15 +615,6 @@ impl PermissionPolicy {
     }
 
     fn evaluate_single_non_composite(&self, invocation: &ToolInvocation) -> PolicyEvaluation {
-        // Subagent presets are strictly bounded by their preset ceiling: user rules cannot
-        // grant a read-only subagent write access or expand owned_files.
-        if let PolicyPreset::Subagent { .. } = &self.preset {
-            let preset_eval = evaluate_preset(&self.preset, self.trust_profile, invocation);
-            if preset_eval.decision == PermissionDecision::Deny {
-                return preset_eval;
-            }
-        }
-
         // 2. Explicit Deny rules (Session -> Workspace -> Global).
         if let Some(rule) = self.find_matching_rule(invocation, PermissionDecision::Deny) {
             return PolicyEvaluation {
@@ -701,13 +684,6 @@ impl PermissionPolicy {
             "symphony_status" => {
                 self.evaluate(&ToolInvocation::Orchestration {
                     action: OrchestrationAction::Status,
-                })
-                .decision
-                    != PermissionDecision::Deny
-            }
-            "delegate_subtasks" => {
-                self.evaluate(&ToolInvocation::Orchestration {
-                    action: OrchestrationAction::Delegate,
                 })
                 .decision
                     != PermissionDecision::Deny
@@ -1012,10 +988,6 @@ fn evaluate_preset(
         PolicyPreset::Agent | PolicyPreset::AutonomousGoal => {
             evaluate_agent_preset(invocation, trust_profile)
         }
-        PolicyPreset::Subagent {
-            allow_writes,
-            owned_files,
-        } => evaluate_subagent_preset(*allow_writes, owned_files, invocation),
     }
 }
 
@@ -1038,7 +1010,7 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
         ),
         ToolInvocation::Memory { .. } => allow("workspace memory allowed in Plan mode"),
         ToolInvocation::Orchestration {
-            action: OrchestrationAction::Status | OrchestrationAction::Delegate,
+            action: OrchestrationAction::Status,
         } => allow("read-only orchestration allowed in Plan mode"),
         ToolInvocation::Orchestration {
             action: OrchestrationAction::ManageGoal,
@@ -1113,41 +1085,6 @@ fn evaluate_agent_preset(
                 allow("workspace file move allowed by trust profile")
             }
         },
-    }
-}
-
-fn evaluate_subagent_preset(
-    allow_writes: bool,
-    owned_files: &[String],
-    invocation: &ToolInvocation,
-) -> PolicyEvaluation {
-    match invocation {
-        ToolInvocation::File { action, .. } if action.is_read_only() => {
-            allow("read-only file access allowed for subagent")
-        }
-        ToolInvocation::File {
-            action: FileAction::Edit | FileAction::Write,
-            path,
-        } => {
-            if !allow_writes {
-                return deny("subagent is read-only");
-            }
-            let norm = normalize_rel_path_for_match(path);
-            let is_owned = owned_files
-                .iter()
-                .any(|f| normalize_rel_path_for_match(f) == norm);
-            if is_owned {
-                allow("file is within subagent's owned_target_files")
-            } else {
-                deny(format!(
-                    "path `{norm}` is outside this subagent's owned_target_files"
-                ))
-            }
-        }
-        ToolInvocation::Tool { name } if name == "load_skill" || name == "compact" => {
-            allow("utility tool allowed for subagent")
-        }
-        _ => deny("operation is not permitted for delegated subagents"),
     }
 }
 
@@ -1439,33 +1376,6 @@ mod tests {
     }
 
     #[test]
-    fn subagent_preset_enforces_owned_files_and_downgrades_ask_to_deny() {
-        let policy = PermissionPolicy::from_preset(PolicyPreset::Subagent {
-            allow_writes: true,
-            owned_files: vec!["src/foo.rs".into()],
-        });
-        assert!(!policy.interactive);
-        assert_eq!(
-            policy
-                .evaluate(&ToolInvocation::File {
-                    action: FileAction::Edit,
-                    path: "./src/foo.rs".into(),
-                })
-                .decision,
-            PermissionDecision::Allow
-        );
-        assert_eq!(
-            policy
-                .evaluate(&ToolInvocation::File {
-                    action: FileAction::Edit,
-                    path: "src/bar.rs".into(),
-                })
-                .decision,
-            PermissionDecision::Deny
-        );
-    }
-
-    #[test]
     fn trust_profiles_control_agent_defaults_without_bypassing_safety_or_rules() {
         let strict = PermissionPolicy::from_preset(PolicyPreset::Agent);
         let standard = PermissionPolicy::from_preset(PolicyPreset::Agent)
@@ -1604,10 +1514,6 @@ mod tests {
             .with_trust_profile(TrustProfile::Trusted);
         let plan_trusted = PermissionPolicy::from_preset(PolicyPreset::Plan)
             .with_trust_profile(TrustProfile::Trusted);
-        let subagent = PermissionPolicy::from_preset(PolicyPreset::Subagent {
-            allow_writes: true,
-            owned_files: vec!["src/lib.rs".into()],
-        });
 
         let cargo_test = ToolInvocation::Command {
             argv: vec![
@@ -1621,7 +1527,7 @@ mod tests {
             argv: vec!["npm".into(), "run".into(), "build".into()],
         };
 
-        // Strict & StandardDev ask; Trusted allows; Plan & Subagent deny.
+        // Strict & StandardDev ask; Trusted allows; Plan denies.
         let strict_eval = strict.evaluate(&cargo_test);
         assert_eq!(strict_eval.decision, PermissionDecision::Ask);
         assert_eq!(
@@ -1641,10 +1547,6 @@ mod tests {
         );
         assert_eq!(
             plan_trusted.evaluate(&cargo_test).decision,
-            PermissionDecision::Deny
-        );
-        assert_eq!(
-            subagent.evaluate(&cargo_test).decision,
             PermissionDecision::Deny
         );
 

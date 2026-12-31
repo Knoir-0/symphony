@@ -8,7 +8,7 @@ All model weights, prompts, repositories, and inter-device traffic stay strictly
 
 - **Local-First mTLS Mesh:** Zero-cloud peer discovery via mDNS (`_symphony._tcp.local`) with manual IP/Tailscale fallback, QR/PIN pairing, and Ed25519 mTLS 1.3 transport.
 - **Instant Preemption (`<500ms` Yield):** Watches OS input, AC/battery state, thermals, and active games (`gamescope` / Steam) to abort inference and release RAM/VRAM as soon as a device is picked up.
-- **Multi-Device Agentic Orchestration & Live Sync:** Elects the strongest node as **Conductor**, runs an interactive agent loop with tool calls, subagent delegation, bounded context/thought budgets, and Task DAG planning, streams live turns across paired devices, and re-queues interrupted work seamlessly.
+- **Multi-Device Agentic Orchestration & Live Sync:** Elects the strongest node as **Conductor**, runs an interactive agent loop with tool calls, bounded context/thought budgets, and Task DAG planning, streams live turns across paired devices, and re-queues interrupted work seamlessly.
 - **Skills, Playbooks & MCP:** Ships built-in workspace tools, loads `SKILL.md` playbooks, and connects to local MCP servers via `symphony-skills`.
 - **Scheduled Automations:** Runs recurring and one-shot agentic jobs on the daemon scheduler with run history, live status, and cancellation.
 - **Isolated Code Execution:** Runs scoped file tools, custom JS tools, and internal checkpoints inside isolated workspaces only on explicitly opted-in `code_exec` development hosts.

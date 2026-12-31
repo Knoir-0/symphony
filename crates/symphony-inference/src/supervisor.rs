@@ -2433,14 +2433,10 @@ pub(crate) fn extract_total_prompt_tokens(json_val: &serde_json::Value) -> Optio
 }
 
 /// Byte ceiling for a single streamed OpenAI tool call's raw JSON `arguments` payload.
-/// Bulk write/delegation tools get 128 KiB; compact query/navigation tools get 16 KiB.
+/// Bulk write tools get 128 KiB; compact query/navigation tools get 16 KiB.
 pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
     let name = tool_name.trim();
-    if matches!(
-        name,
-        "file" | "write_file" | "edit_file" | "delegate_subtasks" | "memory"
-    ) || name.starts_with("mcp__")
-    {
+    if matches!(name, "file" | "write_file" | "edit_file" | "memory") || name.starts_with("mcp__") {
         131_072
     } else {
         16_384
@@ -2555,7 +2551,7 @@ mod jni_tool_prompt_tests {
         })];
 
         let msgs = vec![
-            AgentChatMessage::system("You are a Coder subagent."),
+            AgentChatMessage::system("You are a Coder assistant."),
             AgentChatMessage::user("Create index.html"),
             AgentChatMessage::tool_result("call_1", "ok"),
         ];
@@ -2563,7 +2559,7 @@ mod jni_tool_prompt_tests {
         let flat = flatten_messages_for_jni_with_xml_tools(&msgs, Some(&tools));
         assert_eq!(flat.len(), 3);
         let sys_text = flat[0].content.as_text_lossy();
-        assert!(sys_text.contains("You are a Coder subagent."));
+        assert!(sys_text.contains("You are a Coder assistant."));
         assert!(sys_text.contains("<tool_call name=\"tool_name\">"));
         assert!(sys_text.contains("`write_file`"));
         assert_eq!(flat[2].role, "user");
@@ -2597,7 +2593,6 @@ mod jni_tool_prompt_tests {
         assert_eq!(tool_call_args_byte_limit("grep_search"), 16_384);
         assert_eq!(tool_call_args_byte_limit("file"), 131_072);
         assert_eq!(tool_call_args_byte_limit("write_file"), 131_072);
-        assert_eq!(tool_call_args_byte_limit("delegate_subtasks"), 131_072);
 
         let looping = r#","query":"ENEMY""#.repeat(60);
         assert!(has_degenerate_repetition(&looping, 768));

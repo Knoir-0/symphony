@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   AlertCircle,
-  ArrowRightLeft,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -11,7 +10,6 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
-  LiveSubagentState,
   LiveToolCallItem,
   SessionContextSnapshot,
   ToolInvocationRecord,
@@ -457,336 +455,6 @@ function ToolCallDetails({ item }: { item: LiveToolCallItem }) {
   );
 }
 
-/**
- * Resolves the list of subagent states for a `delegate_subtasks` tool call by combining
- * live `subagent_progress` events with fallback parsing of `arguments_json` and `output_preview`
- * (so both live in-flight batches and historical persisted batches render identically).
- */
-function resolveSubagentsForItem(item: LiveToolCallItem): LiveSubagentState[] {
-  const byIndex = new Map<number, LiveSubagentState>();
-
-  // 1. Seed planned subagents from arguments_json.subtasks
-  if (item.arguments_json && item.arguments_json !== "{}") {
-    try {
-      const parsed = JSON.parse(item.arguments_json) as {
-        allow_writes?: boolean;
-        subtasks?: Array<{ title?: string; allow_writes?: boolean }>;
-      };
-      if (Array.isArray(parsed?.subtasks)) {
-        parsed.subtasks.forEach((s, idx) => {
-          const allowWrites = Boolean(s.allow_writes ?? parsed.allow_writes);
-          byIndex.set(idx, {
-            index: idx,
-            title: s.title?.trim() || `Subtask ${idx + 1}`,
-            allow_writes: allowWrites,
-            status:
-              item.status === "running"
-                ? "queued"
-                : item.status === "failed"
-                  ? "failed"
-                  : "completed",
-            worker_display_name: null,
-            model_id: null,
-            tok_per_sec: null,
-            duration_ms: null,
-            current_tool: null,
-            handoff_note: null,
-            tools: [],
-            output_preview: "",
-          });
-        });
-      }
-    } catch {
-      // Ignore malformed arguments JSON
-    }
-  }
-
-  // 2. Overlay parsed output_preview sections (for historical persisted records)
-  if (item.output_preview && item.output_preview.includes("### Subagent ")) {
-    const sections = item.output_preview.split(/(?=^### Subagent \d+:)/m);
-    for (const sec of sections) {
-      const m = sec.match(
-        /^### Subagent (\d+):\s*(.+?)\s*\(([\w-]+)\s+on\s+(.+?)\s*·\s*([^,]+),\s*([\d.]+)\s*tok\/s\)\r?\n?([\s\S]*)$/,
-      );
-      if (!m) continue;
-      const idx = Math.max(0, Number(m[1]) - 1);
-      const title = m[2].trim();
-      const modeTag = m[3].toLowerCase();
-      const allowWrites = modeTag === "write" || modeTag === "coder";
-      const worker = m[4].trim();
-      const model = m[5].trim();
-      const tps = Number(m[6]);
-      const body = m[7].trim();
-      const existing = byIndex.get(idx);
-      const isUnavailable = worker === "unavailable";
-      byIndex.set(idx, {
-        index: idx,
-        title: title || existing?.title || `Subtask ${idx + 1}`,
-        allow_writes: existing?.allow_writes ?? allowWrites,
-        status: isUnavailable ? "failed" : "completed",
-        worker_display_name: isUnavailable ? null : worker,
-        model_id: isUnavailable ? null : model,
-        tok_per_sec: Number.isFinite(tps) && !isUnavailable ? tps : null,
-        duration_ms: existing?.duration_ms ?? null,
-        current_tool: null,
-        handoff_note: existing?.handoff_note ?? null,
-        tools: existing?.tools ?? [],
-        output_preview: body,
-      });
-    }
-  }
-
-  // 3. Overlay live incremental subagent_progress updates (highest fidelity)
-  if (item.subagents && item.subagents.length > 0) {
-    for (const live of item.subagents) {
-      const prev = byIndex.get(live.index);
-      byIndex.set(live.index, {
-        ...prev,
-        ...live,
-        output_preview: live.output_preview || prev?.output_preview || "",
-      });
-    }
-  }
-
-  return Array.from(byIndex.values()).sort((a, b) => a.index - b.index);
-}
-
-type SubagentFilter = "all" | "active" | "done" | "yielded";
-
-function SubagentBatchFeed({
-  item,
-  embedded = false,
-}: {
-  item: LiveToolCallItem;
-  embedded?: boolean;
-}) {
-  const [filter, setFilter] = useState<SubagentFilter>("all");
-  const [expandedIndices, setExpandedIndices] = useState<Record<number, boolean>>({});
-  const subagents = resolveSubagentsForItem(item);
-
-  if (subagents.length === 0) return null;
-
-  const total = subagents.length;
-  const doneCount = subagents.filter((s) => s.status === "completed").length;
-  const failedCount = subagents.filter((s) => s.status === "failed").length;
-  const activeCount = subagents.filter(
-    (s) => s.status === "running" || s.status === "queued" || s.status === "yielded",
-  ).length;
-  const yieldedCount = subagents.filter((s) => !!s.handoff_note || s.status === "yielded").length;
-  const finishedCount = doneCount + failedCount;
-  const pct = total > 0 ? Math.round((finishedCount / total) * 100) : 0;
-  const isRunning = item.status === "running" && finishedCount < total;
-
-  // Deduplicate active/completed devices with best reported tok/s
-  const deviceChips = new Map<string, number | null>();
-  for (const s of subagents) {
-    if (!s.worker_display_name) continue;
-    const prev = deviceChips.get(s.worker_display_name);
-    if (prev == null || (s.tok_per_sec != null && s.tok_per_sec > prev)) {
-      deviceChips.set(s.worker_display_name, s.tok_per_sec);
-    }
-  }
-
-  const liveToolSubagent = [...subagents]
-    .reverse()
-    .find((s) => s.current_tool && (s.status === "running" || s.status === "yielded"));
-  const liveYieldSubagent = [...subagents]
-    .reverse()
-    .find((s) => s.status === "yielded" && s.handoff_note);
-
-  const filtered = subagents.filter((s) => {
-    if (filter === "active") {
-      return s.status === "running" || s.status === "queued" || s.status === "yielded";
-    }
-    if (filter === "done") return s.status === "completed" || s.status === "failed";
-    if (filter === "yielded") return !!s.handoff_note || s.status === "yielded";
-    return true;
-  });
-
-  const toggleRow = (idx: number) => {
-    setExpandedIndices((prev) => ({ ...prev, [idx]: !prev[idx] }));
-  };
-
-  return (
-    <div
-      className={
-        embedded
-          ? "bg-zinc-950/65 overflow-hidden text-xs"
-          : "rounded-lg border border-zinc-800/80 bg-zinc-900/45 overflow-hidden text-xs"
-      }
-    >
-      {/* Progress Strip */}
-      <div className="p-2.5 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            {isRunning ? (
-              <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
-            ) : failedCount > 0 ? (
-              <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
-            ) : (
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-            )}
-            <span className="font-medium text-zinc-200 truncate">
-              {doneCount} of {total} subagent{total === 1 ? "" : "s"} done
-            </span>
-            {failedCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[0.625rem] font-mono">
-                {failedCount} failed
-              </span>
-            )}
-          </div>
-          {deviceChips.size > 0 && (
-            <div className="flex flex-wrap items-center gap-1 font-mono text-[0.625rem]">
-              {Array.from(deviceChips.entries()).map(([dev, tps]) => (
-                <span
-                  key={dev}
-                  className="px-1.5 py-0.5 rounded bg-zinc-800/90 border border-zinc-700/70 text-zinc-300"
-                >
-                  {dev}
-                  {tps != null && tps > 0 ? ` · ${tps.toFixed(0)} t/s` : ""}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-          <div
-            className={`h-full transition-all duration-300 ${
-              isRunning
-                ? "bg-violet-500"
-                : failedCount > 0
-                  ? "bg-amber-500"
-                  : "bg-emerald-500"
-            }`}
-            style={{ width: `${Math.max(isRunning ? 8 : 0, pct)}%` }}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-mono text-zinc-400">
-          <span className="truncate">
-            {liveToolSubagent
-              ? `Live: ${liveToolSubagent.worker_display_name ?? "Worker"} → ${liveToolSubagent.current_tool}`
-              : liveYieldSubagent
-                ? `Handoff: ${liveYieldSubagent.handoff_note}`
-                : isRunning
-                  ? `Running across ${Math.max(1, deviceChips.size)} device${deviceChips.size === 1 ? "" : "s"}…`
-                  : "All subagents returned verified briefs."}
-          </span>
-          <span className="shrink-0 text-zinc-500">{pct}%</span>
-        </div>
-      </div>
-
-      {/* Filter Bar */}
-      <div className="px-2.5 py-1.5 border-t border-zinc-800/80 bg-zinc-950/35 flex items-center gap-1 overflow-x-auto whitespace-nowrap text-[0.6875rem]">
-        {(
-          [
-            ["all", `All (${total})`],
-            ["active", `Active (${activeCount})`],
-            ["done", `Done (${finishedCount})`],
-            ...(yieldedCount > 0 ? ([["yielded", `Yielded (${yieldedCount})`]] as const) : []),
-          ] as Array<[SubagentFilter, string]>
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setFilter(key)}
-            className={`px-2 py-0.5 rounded-full font-medium transition ${
-              filter === key
-                ? "bg-violet-500/20 text-violet-200 border border-violet-500/35"
-                : "text-zinc-400 hover:bg-zinc-800/70 border border-transparent"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Filtered Subagent Rows */}
-      <div className="divide-y divide-zinc-800/70">
-        {filtered.map((s) => {
-          const isOpen = !!expandedIndices[s.index];
-          const hasDetails =
-            !!s.output_preview || s.tools.length > 0 || !!s.handoff_note;
-          return (
-            <div key={s.index} className="px-2.5 py-1.5">
-              <button
-                type="button"
-                disabled={!hasDetails}
-                onClick={() => hasDetails && toggleRow(s.index)}
-                className={`w-full text-left flex items-center justify-between gap-2 ${
-                  hasDetails ? "cursor-pointer" : "cursor-default"
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {s.status === "completed" ? (
-                    <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />
-                  ) : s.status === "failed" ? (
-                    <XCircle className="h-3 w-3 text-rose-400 shrink-0" aria-hidden="true" />
-                  ) : s.status === "running" || s.status === "yielded" ? (
-                    <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
-                  ) : (
-                    <span className="inline-block h-2.5 w-2.5 rounded-full border border-zinc-600 shrink-0" />
-                  )}
-                  <span className="font-medium text-zinc-200 truncate">{s.title}</span>
-                  {(s.handoff_note || s.status === "yielded") && (
-                    <ArrowRightLeft className="h-3 w-3 text-amber-400 shrink-0" aria-hidden="true" />
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5 font-mono text-[0.6875rem] text-zinc-400 shrink-0">
-                  <span className="truncate max-w-[110px]">
-                    {s.worker_display_name ?? (s.status === "queued" ? "queued" : "")}
-                  </span>
-                  {s.duration_ms != null && s.duration_ms > 0 && (
-                    <span className="text-zinc-500">{formatDuration(s.duration_ms)}</span>
-                  )}
-                  {hasDetails &&
-                    (isOpen ? (
-                      <ChevronDown className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                    ) : (
-                      <ChevronRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                    ))}
-                </div>
-              </button>
-
-              {s.current_tool && !isOpen && (
-                <div className="mt-0.5 pl-5 font-mono text-[0.6875rem] text-zinc-400 truncate">
-                  ↳ {s.current_tool}
-                </div>
-              )}
-
-              {isOpen && hasDetails && (
-                <div className="mt-1.5 pl-5 space-y-1.5 text-[0.6875rem]">
-                  {s.handoff_note && (
-                    <div className="font-mono text-amber-300/90">
-                      Handoff: {s.handoff_note}
-                    </div>
-                  )}
-                  {s.tools.length > 0 && (
-                    <div className="rounded border border-zinc-800/80 bg-zinc-950/45 px-2 py-1 space-y-0.5 font-mono text-zinc-400">
-                      {s.tools.map((t, tIdx) => (
-                        <div key={tIdx} className="truncate">
-                          • {t.tool_name} {t.detail}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {s.output_preview && (
-                    <pre className="rounded border border-zinc-800/80 bg-zinc-950/50 p-2 font-mono text-[0.6875rem] text-zinc-300 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
-                      {s.output_preview}
-                    </pre>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 export interface ActivityPanelProps {
   items: ActivityStepItem[];
   isRunning?: boolean;
@@ -828,9 +496,6 @@ export function ActivityPanel({
   const runningTool = [...toolItems]
     .reverse()
     .find((i) => i.status === "running");
-  const runningDelegation = [...toolItems]
-    .reverse()
-    .find((i) => i.tool_name === "delegate_subtasks" && i.status === "running");
   const streamingThought = [...thoughtSteps]
     .reverse()
     .find((t) => t.isStreaming);
@@ -839,20 +504,8 @@ export function ActivityPanel({
     isRunning || Boolean(runningTool) || Boolean(streamingThought);
 
   // Single-item inspection metadata
-  const singleDelegationSubs =
-    single &&
-    single.kind === "tool" &&
-    single.item.tool_name === "delegate_subtasks"
-      ? resolveSubagentsForItem(single.item)
-      : [];
-  const isSingleDelegation = singleDelegationSubs.length > 0;
-  const isSingleDelegationRunning =
-    isSingleDelegation &&
-    single?.kind === "tool" &&
-    single.item.status === "running";
-
   const singleToolParsedArgs =
-    single && single.kind === "tool" && !isSingleDelegation
+    single && single.kind === "tool"
       ? parseArguments(single.item.arguments_json)
       : null;
   const singleToolAction = extractToolAction(singleToolParsedArgs);
@@ -862,8 +515,7 @@ export function ActivityPanel({
   );
   const singleToolHasDetails =
     single?.kind === "tool"
-      ? isSingleDelegation ||
-        (Boolean(single.item.arguments_json) &&
+      ? (Boolean(single.item.arguments_json) &&
           single.item.arguments_json !== "{}") ||
         Boolean(single.item.output_preview)
       : false;
@@ -874,16 +526,9 @@ export function ActivityPanel({
       singleToolHasDetails
     : true;
 
-  const isOpen = canToggle
-    ? (userOpen ?? (isSingleDelegationRunning ? true : defaultOpen))
-    : false;
+  const isOpen = canToggle ? (userOpen ?? defaultOpen) : false;
 
   // Multi-item summary labels
-  const totalSubagents = toolItems.reduce((sum, item) => {
-    if (item.tool_name !== "delegate_subtasks") return sum;
-    return sum + resolveSubagentsForItem(item).length;
-  }, 0);
-
   const countsSummary = (() => {
     const parts: string[] = [];
     if (thoughtSteps.length > 0) {
@@ -898,11 +543,6 @@ export function ActivityPanel({
     }
     if (skillCount > 0) {
       parts.push(`${skillCount} skill${skillCount === 1 ? "" : "s"}`);
-    }
-    if (totalSubagents > 0) {
-      parts.push(
-        `${totalSubagents} subagent${totalSubagents === 1 ? "" : "s"}`,
-      );
     }
     return (
       parts.join(" · ") || `${items.length} step${items.length === 1 ? "" : "s"}`
@@ -974,44 +614,6 @@ export function ActivityPanel({
               · {snippet}
             </span>
           )}
-        </div>
-      );
-    }
-
-    if (isSingle && single?.kind === "tool" && isSingleDelegation) {
-      const done = singleDelegationSubs.filter(
-        (s) => s.status === "completed" || s.status === "failed",
-      ).length;
-      const subFailed = singleDelegationSubs.filter(
-        (s) => s.status === "failed",
-      ).length;
-      const batchActive = single.item.status === "running" || isRunning;
-      return (
-        <div className="flex items-center gap-2 min-w-0">
-          {batchActive ? (
-            <Loader2
-              className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
-              aria-hidden="true"
-            />
-          ) : subFailed > 0 || single.item.status === "failed" ? (
-            <AlertCircle
-              className="h-3.5 w-3.5 text-amber-400 shrink-0"
-              aria-hidden="true"
-            />
-          ) : (
-            <CheckCircle2
-              className="h-3.5 w-3.5 text-emerald-400 shrink-0"
-              aria-hidden="true"
-            />
-          )}
-          <span className="font-medium text-zinc-200 shrink-0">
-            {single.item.status === "running"
-              ? `Running ${singleDelegationSubs.length} subagent${singleDelegationSubs.length === 1 ? "" : "s"} (${done}/${singleDelegationSubs.length} done)…`
-              : `${singleDelegationSubs.length} subagent${singleDelegationSubs.length === 1 ? "" : "s"} (${done}/${singleDelegationSubs.length} done)`}
-          </span>
-          <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
-            · delegate_subtasks
-          </span>
         </div>
       );
     }
@@ -1139,29 +741,6 @@ export function ActivityPanel({
     }
 
     // Multi-item header
-    if (runningDelegation) {
-      const subs = resolveSubagentsForItem(runningDelegation);
-      const done = subs.filter(
-        (s) => s.status === "completed" || s.status === "failed",
-      ).length;
-      const label =
-        subs.length > 0
-          ? `Running ${subs.length} subagent${subs.length === 1 ? "" : "s"} (${done}/${subs.length} done)…`
-          : "Running subagents…";
-      return (
-        <div className="flex items-center gap-2 min-w-0">
-          <Loader2
-            className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
-            aria-hidden="true"
-          />
-          <span className="font-medium text-zinc-200 shrink-0">{label}</span>
-          <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
-            ({countsSummary})
-          </span>
-        </div>
-      );
-    }
-
     if (runningTool) {
       if (runningTool.tool_name === "compact") {
         const meta = parseCompactionStartMeta(runningTool.arguments_json);
@@ -1330,13 +909,6 @@ export function ActivityPanel({
         </div>
       </button>
 
-      {/* Collapsed multi-item card with active delegation: dock live SubagentBatchFeed flush inside card */}
-      {!isSingle && !isOpen && runningDelegation && (
-        <div className="border-t border-zinc-800/80">
-          <SubagentBatchFeed item={runningDelegation} embedded />
-        </div>
-      )}
-
       {/* Expanded body */}
       {isOpen && (
         <>
@@ -1352,13 +924,7 @@ export function ActivityPanel({
             </div>
           )}
 
-          {isSingle && single?.kind === "tool" && isSingleDelegation && (
-            <div className="border-t border-zinc-800/80">
-              <SubagentBatchFeed item={single.item} embedded />
-            </div>
-          )}
-
-          {isSingle && single?.kind === "tool" && !isSingleDelegation && (
+          {isSingle && single?.kind === "tool" && (
             <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5">
               {single.item.tool_name === "compact" ? (
                 <CompactionDetails item={single.item} />
@@ -1471,17 +1037,6 @@ export function ActivityPanel({
                 }
 
                 const item = step.item;
-                if (item.tool_name === "delegate_subtasks") {
-                  const subs = resolveSubagentsForItem(item);
-                  if (subs.length > 0) {
-                    return (
-                      <div key={step.id} className="p-2">
-                        <SubagentBatchFeed item={item} />
-                      </div>
-                    );
-                  }
-                }
-
                 if (item.tool_name === "compact") {
                   const meta = parseCompactionStartMeta(item.arguments_json);
                   const report = parseCompactionReport(item.output_preview);

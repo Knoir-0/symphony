@@ -17,8 +17,7 @@ use super::context::{
     build_tool_output_preview, cap_tool_output_for_context_named,
     dedup_redundant_file_read_for_context, push_user_notice, TOOL_OUTPUT_PREVIEW_MAX_CHARS,
 };
-use super::tool_dispatch::execute_delegate_subtasks;
-use super::{AgentLoopConfig, AgentLoopEvent, SubagentDelegationPort, SubagentProgressUpdate};
+use super::{AgentLoopConfig, AgentLoopEvent};
 
 /// Returns `true` if the tool call is read-only / side-effect-free and safe to execute concurrently
 /// alongside other concurrent-safe tool calls emitted in the same LLM turn.
@@ -26,7 +25,7 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> boo
     let (canon_name, canon_args) =
         symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     match canon_name.as_str() {
-        "files" | "memories" | "web" | "symphony_status" | "delegate_subtasks" => true,
+        "files" | "memories" | "web" | "symphony_status" => true,
         "file" | "memory" => matches!(
             canon_args.get("action").and_then(Value::as_str),
             Some("read")
@@ -46,10 +45,7 @@ pub(super) fn is_background_eligible(
         return false;
     }
     let (canon_name, _) = symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
-    matches!(
-        canon_name.as_str(),
-        "run_command" | "delegate_subtasks" | "web"
-    ) || canon_name.starts_with("mcp__")
+    matches!(canon_name.as_str(), "run_command" | "web") || canon_name.starts_with("mcp__")
 }
 
 pub(super) fn extract_background_flag(arguments: &Value) -> bool {
@@ -432,21 +428,8 @@ impl BackgroundJobManager {
         }
     }
 
-    /// Drains any buffered [`SubagentProgressUpdate`] events into `on_event`.
-    pub(super) fn drain_subagent_progress<F>(
-        &mut self,
-        progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
-        on_event: &mut F,
-    ) where
-        F: FnMut(AgentLoopEvent),
-    {
-        while let Ok(update) = progress_rx.try_recv() {
-            on_event(AgentLoopEvent::SubagentProgress(update));
-        }
-    }
-
     /// Waits for at least one running background job to complete, returning any newly completed
-    /// job notices while continuously forwarding live subagent progress updates.
+    /// job notices.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn wait_for_any_completion<F>(
         &mut self,
@@ -454,13 +437,11 @@ impl BackgroundJobManager {
         store: &SymphonyStore,
         modified_files: &mut Vec<String>,
         tool_calls_executed: &mut usize,
-        progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
         on_event: &mut F,
     ) -> Vec<String>
     where
         F: FnMut(AgentLoopEvent) + Send,
     {
-        self.drain_subagent_progress(progress_rx, on_event);
         let mut notices = Vec::new();
         while let Ok(completed) = self.completed_rx.try_recv() {
             if let Some((job_id, tool_name, output)) = self.apply_completed(
@@ -474,7 +455,6 @@ impl BackgroundJobManager {
                 notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
             }
         }
-        self.drain_subagent_progress(progress_rx, on_event);
         if !notices.is_empty() || !self.has_running_jobs() {
             return notices;
         }
@@ -482,47 +462,36 @@ impl BackgroundJobManager {
             if !self.has_running_jobs() {
                 break;
             }
-            tokio::select! {
-                biased;
-                Some(update) = progress_rx.recv() => {
-                    on_event(AgentLoopEvent::SubagentProgress(update));
-                }
-                res = self.completed_rx.recv() => {
-                    match res {
-                        Some(completed) => {
-                            self.drain_subagent_progress(progress_rx, on_event);
-                            if let Some((job_id, tool_name, output)) = self.apply_completed(
-                                completed,
+            match self.completed_rx.recv().await {
+                Some(completed) => {
+                    if let Some((job_id, tool_name, output)) = self.apply_completed(
+                        completed,
+                        config,
+                        store,
+                        modified_files,
+                        tool_calls_executed,
+                        on_event,
+                    ) {
+                        notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
+                        // Drain any other jobs that completed around the same instant.
+                        while let Ok(more) = self.completed_rx.try_recv() {
+                            if let Some((id2, name2, out2)) = self.apply_completed(
+                                more,
                                 config,
                                 store,
                                 modified_files,
                                 tool_calls_executed,
                                 on_event,
                             ) {
-                                notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
-                                // Drain any other jobs that completed around the same instant.
-                                while let Ok(more) = self.completed_rx.try_recv() {
-                                    if let Some((id2, name2, out2)) = self.apply_completed(
-                                        more,
-                                        config,
-                                        store,
-                                        modified_files,
-                                        tool_calls_executed,
-                                        on_event,
-                                    ) {
-                                        notices.push(Self::format_completed_notice(&id2, &name2, &out2));
-                                    }
-                                }
-                                self.drain_subagent_progress(progress_rx, on_event);
-                                break;
+                                notices.push(Self::format_completed_notice(&id2, &name2, &out2));
                             }
                         }
-                        None => break,
+                        break;
                     }
                 }
+                None => break,
             }
         }
-        self.drain_subagent_progress(progress_rx, on_event);
         notices
     }
 }
@@ -537,39 +506,14 @@ impl Drop for BackgroundJobManager {
     }
 }
 
-/// Builds a `'static` future for any background-eligible tool (`run_command`, `delegate_subtasks`, `web`, `mcp__*`).
+/// Builds a `'static` future for any background-eligible tool (`run_command`, `web`, `mcp__*`).
 pub(super) fn build_backgroundable_tool_future(
     config: &AgentLoopConfig,
     call: &ToolCallRequest,
     exec_port: &Arc<dyn WorkspaceExecPort>,
     mcp_manager: Option<&McpClientManager>,
-    delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
-    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
 ) -> Option<Pin<Box<dyn Future<Output = ToolExecutionOutput> + Send + 'static>>> {
     let clean_args = strip_background_arg(&call.arguments);
-
-    if call.name == "delegate_subtasks" {
-        let explicit_bg = extract_background_flag(&call.arguments);
-        let port = Arc::clone(delegation_port?);
-        let exec_clone = Arc::clone(exec_port);
-        let workspace = config.workspace.clone();
-        let worktree_path = config.worktree_path.clone();
-        let parent_context_length = config.context_length;
-        let session_read_only = config.read_only;
-        let call_id = call.id.clone();
-        return Some(Box::pin(execute_delegate_subtasks(
-            port,
-            exec_clone,
-            workspace,
-            worktree_path,
-            clean_args,
-            parent_context_length,
-            session_read_only,
-            explicit_bg,
-            call_id,
-            progress_tx,
-        )));
-    }
 
     if let Some(rest) = call.name.strip_prefix("mcp__") {
         let mgr = mcp_manager?.clone();

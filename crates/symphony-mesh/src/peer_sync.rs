@@ -153,14 +153,7 @@ impl MeshInner {
                 let inf_port = Arc::new(orchestrator_bridge::MeshOrchestratorInferenceAdapter {
                     inner: self.clone(),
                 });
-                let exec_port = Arc::new(orchestrator_bridge::MeshWorkspaceExecAdapter {
-                    inner: self.clone(),
-                });
-                let global_skills =
-                    symphony_skills::default_global_skills_dir(&self.runtime.paths().data_dir);
-                OrchestratorEngine::new(self.runtime.store().clone(), inf_port, exec_port)
-                    .with_global_skills_dir(global_skills)
-                    .with_mcp_manager(self.mcp_manager.clone())
+                OrchestratorEngine::new(self.runtime.store().clone(), inf_port)
             })
             .clone()
     }
@@ -2414,7 +2407,6 @@ impl MeshManager {
             manifest: local_manifest.clone(),
             platform: cfg.platform,
             has_cached_models: local_has_cached,
-            peer_profile: None,
         }];
 
         for sp in saved_peers {
@@ -2431,8 +2423,7 @@ impl MeshManager {
                         manifest: live.manifest.clone(),
                         platform: live.platform,
                         has_cached_models: !live.cached_models.is_empty(),
-                        peer_profile: None,
-                    });
+                                });
                 }
                 paired_views.push(PairedPeerStatusView {
                     node_id: sp.node_id.to_string(),
@@ -2492,8 +2483,7 @@ impl MeshManager {
                         manifest: live.manifest.clone(),
                         platform: live.platform,
                         has_cached_models: !live.cached_models.is_empty(),
-                        peer_profile: None,
-                    });
+                                });
                 }
                 paired_views.push(PairedPeerStatusView {
                     node_id: pid.to_string(),

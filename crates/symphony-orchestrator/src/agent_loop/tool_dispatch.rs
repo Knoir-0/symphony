@@ -1,12 +1,11 @@
 use std::collections::HashSet;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{SearcherBuilder, Sink, SinkContext, SinkMatch};
 use serde_json::{json, Value};
-use symphony_core::domain::{NodeCapability, RegisteredWorkspace};
+use symphony_core::domain::NodeCapability;
 use symphony_core::permissions::{
     FileAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
     PermissionApprovalStatus, PermissionDecision, PermissionPolicy, PermissionRule,
@@ -24,14 +23,8 @@ use uuid::Uuid;
 
 use crate::engine::WorkspaceExecPort;
 
-use super::background_jobs::strip_background_arg;
-use super::context::{
-    normalize_rel_path, parse_target_file_spec, render_subagent_user_prompt, strip_think_blocks,
-    tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
-};
 use super::{
-    AgentLoopConfig, AgentLoopEvent, ApprovalWaiterPort, MeshDeviceStatus, SubagentAttachedFile,
-    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
+    AgentLoopConfig, AgentLoopEvent, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusPort,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -46,7 +39,7 @@ pub(super) async fn dispatch_single_tool<F>(
     tool_registry: &ToolRegistry,
     skill_catalog: &SkillCatalog,
     mcp_manager: Option<&McpClientManager>,
-    delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
+    mesh_status_port: Option<&Arc<dyn MeshStatusPort>>,
     approval_waiter: Option<&Arc<dyn ApprovalWaiterPort>>,
     loaded_skills: &mut Vec<String>,
     approval_paused: &mut bool,
@@ -223,33 +216,11 @@ where
         "memories" => execute_memories_tool(store, config.workspace.id, &canon_args, started),
         "memory" => execute_memory_tool(store, config.workspace.id, &canon_args, started),
         "symphony_status" => {
-            execute_symphony_status(store, config, delegation_port, &call.arguments).await
-        }
-        "delegate_subtasks" => {
-            let Some(port) = delegation_port else {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "mesh subagent delegation is not enabled in this session",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            execute_delegate_subtasks(
-                Arc::clone(port),
-                Arc::clone(exec_port),
-                config.workspace.clone(),
-                config.worktree_path.clone(),
-                strip_background_arg(&call.arguments),
-                config.context_length,
-                config.read_only,
-                false,
-                call.id.clone(),
-                None,
-            )
-            .await
+            execute_symphony_status(store, config, mesh_status_port, &call.arguments).await
         }
         "manage_goal" => ToolExecutionOutput::err(
             "manage_goal",
-            "manage_goal has been removed; use delegate_subtasks for parallel work",
+            "manage_goal has been removed",
             started.elapsed().as_millis() as u64,
         ),
         mcp_name if mcp_name.starts_with("mcp__") => {
@@ -640,15 +611,7 @@ pub(super) fn evaluate_tool_call(
                 "edit" | "revert" => FileAction::Edit,
                 "delete" => FileAction::Delete,
                 "snapshot" => {
-                    if read_only
-                        || matches!(
-                            policy.preset,
-                            PolicyPreset::Subagent {
-                                allow_writes: false,
-                                ..
-                            }
-                        )
-                    {
+                    if read_only {
                         return PolicyEvaluation {
                             decision: PermissionDecision::Deny,
                             matched_rule_id: None,
@@ -890,9 +853,6 @@ pub(super) fn evaluate_tool_call(
             reason: "built-in context compaction tool".into(),
             suggested_rule: None,
         },
-        "delegate_subtasks" => policy.evaluate(&ToolInvocation::Orchestration {
-            action: OrchestrationAction::Delegate,
-        }),
         "manage_goal" => policy.evaluate(&ToolInvocation::Orchestration {
             action: OrchestrationAction::ManageGoal,
         }),
@@ -924,7 +884,7 @@ fn extract_url_host(url: &str) -> Option<String> {
 pub(super) async fn execute_symphony_status(
     store: &SymphonyStore,
     config: &AgentLoopConfig,
-    delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
+    mesh_status_port: Option<&Arc<dyn MeshStatusPort>>,
     args: &Value,
 ) -> ToolExecutionOutput {
     let scope = args
@@ -934,7 +894,7 @@ pub(super) async fn execute_symphony_status(
         .trim();
     let mut out = match scope {
         "mesh" => {
-            let Some(port) = delegation_port else {
+            let Some(port) = mesh_status_port else {
                 return ToolExecutionOutput::err(
                     "symphony_status",
                     "mesh status inspection is not enabled in this session",
@@ -944,7 +904,7 @@ pub(super) async fn execute_symphony_status(
             execute_get_mesh_status(Arc::clone(port), args).await
         }
         "workspace" => {
-            execute_get_workspace_context(store, config, delegation_port.map(Arc::as_ref), args)
+            execute_get_workspace_context(store, config, mesh_status_port.map(Arc::as_ref), args)
         }
         other => ToolExecutionOutput::err(
             "symphony_status",
@@ -1866,30 +1826,10 @@ pub(super) fn execute_memory_tool(
     }
 }
 
-/// Builds the static, cache-stable Subagent Delegation rules injected into `messages[0]` whenever
-/// `delegate_subtasks` is available, keeping the prompt prefix byte-identical across turns.
-pub(super) fn build_static_orchestration_guidance(
-    allowed_tool_names: &HashSet<String>,
-    read_only: bool,
-) -> Option<String> {
-    if !allowed_tool_names.contains("delegate_subtasks") {
-        return None;
-    }
-
-    let write_hint = if read_only {
-        ""
-    } else {
-        " Subagents are read-only by default; to let a subtask create or edit files on disk, pass `\"allow_writes\": true` with disjoint `target_files` (including new file paths to create) so it receives scoped `file` (`write`/`edit`) access."
-    };
-    Some(format!(
-        "Subagent Delegation (`delegate_subtasks`): Spawn self-contained, fresh-context subagents for noisy multi-file exploration, codebase audits/reviews, or independent scoped work that would otherwise clutter the main conversation context (up to 24 per call; attach `target_files`). Keep quick 1–2 file reads inline, and prefer a few well-scoped subtasks over many tiny ones.{write_hint}"
-    ))
-}
-
 /// Executes the `get_mesh_status` tool, formatting connected/paired LAN devices, telemetry,
-/// slot utilization, and active delegations in a compact, LLM-friendly report.
+/// and slot utilization in a compact, LLM-friendly report.
 pub(super) async fn execute_get_mesh_status(
-    port: Arc<dyn SubagentDelegationPort>,
+    port: Arc<dyn MeshStatusPort>,
     arguments: &Value,
 ) -> ToolExecutionOutput {
     let started = Instant::now();
@@ -2000,69 +1940,15 @@ pub(super) async fn execute_get_mesh_status(
                                 _ => "unknown".to_string(),
                             };
                         out.push_str(&format!(
-                            "\n  share_enabled={} | caps=[{}] | free_mem={} MB | power={} | thermal={} | slots={}/{}",
+                            "\n  share_enabled={} | caps=[{}] | free_mem={} MB | power={} | thermal={}",
                             dev.share_enabled,
                             caps_str,
                             dev.free_mem_mb,
                             power_str,
                             thermal_str,
-                            dev.in_flight_slots,
-                            dev.max_slots,
                         ));
-                        let profile_str = match dev.peer_profile.as_ref() {
-                            Some(prof) if prof.completed_turns > 0 => {
-                                let decode = prof
-                                    .ema_decode_tok_per_sec
-                                    .map(|v| format!("{v:.1} tok/s decode"))
-                                    .unwrap_or_else(|| "decode n/a".into());
-                                let prefill = prof
-                                    .ema_prefill_ms
-                                    .map(|ms| {
-                                        if ms >= 1_000.0 {
-                                            format!("{:.1}s prefill", ms / 1000.0)
-                                        } else {
-                                            format!("{ms:.0}ms prefill")
-                                        }
-                                    })
-                                    .unwrap_or_else(|| "prefill n/a".into());
-                                format!(
-                                    "{} turns ({decode}, {prefill}, {} yields, {} truncated, {} errs)",
-                                    prof.completed_turns,
-                                    prof.yield_count,
-                                    prof.truncation_count,
-                                    prof.error_count
-                                )
-                            }
-                            Some(prof) if prof.total_attempts() > 0 => {
-                                format!(
-                                    "uncalibrated (0 completed, {} yields, {} errs)",
-                                    prof.yield_count, prof.error_count
-                                )
-                            }
-                            _ => "uncalibrated (no completed turns yet)".to_string(),
-                        };
-                        out.push_str(&format!("\n  history: {profile_str}"));
                     }
                     out.push('\n');
-                }
-            }
-
-            if !report.active_delegations.is_empty() {
-                out.push_str("\nActive Worker Delegations:\n");
-                for del in &report.active_delegations {
-                    out.push_str(&format!(
-                        "- Goal `{}` ({}) / Task `{}` -> {} ({}) | handoffs={}\n",
-                        del.goal_title,
-                        del.goal_id,
-                        del.task_title,
-                        del.worker_display_name,
-                        if del.is_remote_worker {
-                            "remote"
-                        } else {
-                            "local"
-                        },
-                        del.yield_handoffs,
-                    ));
                 }
             }
 
@@ -2081,7 +1967,7 @@ pub(super) async fn execute_get_mesh_status(
 pub(super) fn execute_get_workspace_context(
     store: &SymphonyStore,
     config: &AgentLoopConfig,
-    delegation_port: Option<&dyn SubagentDelegationPort>,
+    mesh_status_port: Option<&dyn MeshStatusPort>,
     arguments: &Value,
 ) -> ToolExecutionOutput {
     let started = Instant::now();
@@ -2090,7 +1976,7 @@ pub(super) fn execute_get_workspace_context(
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
-    let local_ident = delegation_port.and_then(SubagentDelegationPort::local_node_identity);
+    let local_ident = mesh_status_port.and_then(MeshStatusPort::local_node_identity);
     let ws = &config.workspace;
 
     let exec_locality = match (&ws.owner_node_id, &local_ident) {
@@ -2146,381 +2032,24 @@ pub(super) fn execute_get_workspace_context(
     )
 }
 
-/// Detects whether a `read_file` header (`File: <path> (lines 1-N of TOTAL)`) indicates more lines
-/// exist beyond `max_lines`.
-pub(super) fn file_header_indicates_more_lines(read_file_output: &str, max_lines: usize) -> bool {
-    let Some(first_line) = read_file_output.lines().next() else {
-        return false;
-    };
-    let Some(of_idx) = first_line.rfind(" of ") else {
-        return false;
-    };
-    let rest = &first_line[of_idx + 4..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits
-        .parse::<usize>()
-        .map(|total| total > max_lines)
-        .unwrap_or(false)
-}
-
-/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`.
-pub(super) async fn await_with_subagent_progress<Fut, T, F>(
-    fut: Fut,
-    progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
-    on_event: &mut F,
-) -> T
-where
-    Fut: Future<Output = T>,
-    F: FnMut(AgentLoopEvent),
-{
-    tokio::pin!(fut);
-    loop {
-        tokio::select! {
-            biased;
-            Some(update) = progress_rx.recv() => {
-                on_event(AgentLoopEvent::SubagentProgress(update));
-            }
-            res = &mut fut => {
-                while let Ok(update) = progress_rx.try_recv() {
-                    on_event(AgentLoopEvent::SubagentProgress(update));
-                }
-                return res;
-            }
-        }
-    }
-}
-
-/// Executes the `delegate_subtasks` tool by reading any optional `target_files` and fanning out
-/// subtasks across connected mesh workers via `SubagentDelegationPort`.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn execute_delegate_subtasks(
-    port: Arc<dyn SubagentDelegationPort>,
-    exec_port: Arc<dyn WorkspaceExecPort>,
-    workspace: RegisteredWorkspace,
-    worktree_path: String,
-    clean_args: Value,
-    parent_context_length: Option<u32>,
-    session_read_only: bool,
-    prefer_remote_workers: bool,
-    call_id: String,
-    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
-) -> ToolExecutionOutput {
-    let started = Instant::now();
-    let Some(items) = clean_args.get("subtasks").and_then(Value::as_array) else {
-        return ToolExecutionOutput::err(
-            "delegate_subtasks",
-            "delegate_subtasks requires a non-empty 'subtasks' array",
-            started.elapsed().as_millis() as u64,
-        );
-    };
-    if items.is_empty() {
-        return ToolExecutionOutput::err(
-            "delegate_subtasks",
-            "subtasks array cannot be empty",
-            started.elapsed().as_millis() as u64,
-        );
-    }
-
-    let batch_allow_writes = clean_args.get("allow_writes").and_then(Value::as_bool);
-    let batch_single_shot = clean_args.get("single_shot").and_then(Value::as_bool);
-    let mut claimed_write_files: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-
-    let skipped_count = items.len().saturating_sub(MAX_DELEGATED_SUBTASKS);
-    let mut specs = Vec::with_capacity(items.len().min(MAX_DELEGATED_SUBTASKS));
-    for (idx, item) in items.iter().take(MAX_DELEGATED_SUBTASKS).enumerate() {
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("Subtask {}", idx + 1));
-        let raw_prompt = item
-            .get("prompt")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if raw_prompt.is_empty() {
-            continue;
-        }
-        let requested_writes = item
-            .get("allow_writes")
-            .and_then(Value::as_bool)
-            .or(batch_allow_writes)
-            .unwrap_or(false);
-        if requested_writes && session_read_only {
-            return ToolExecutionOutput::err(
-                "delegate_subtasks",
-                "write-enabled subagents are not permitted in a read-only session",
-                started.elapsed().as_millis() as u64,
-            );
-        }
-
-        let mut attached_files: Vec<SubagentAttachedFile> = Vec::new();
-        let mut owned_target_files: Vec<String> = Vec::new();
-        let mut allow_writes = false;
-        if let Some(files) = item.get("target_files").and_then(Value::as_array) {
-            let file_specs: Vec<(String, Option<(usize, usize)>)> = files
-                .iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .take(SUBAGENT_MAX_TARGET_FILES)
-                .map(parse_target_file_spec)
-                .collect();
-            let paths: Vec<String> = file_specs.iter().map(|(p, _)| p.clone()).collect();
-            if requested_writes {
-                allow_writes = true;
-                for p in &paths {
-                    let Some(norm) = normalize_rel_path(p) else {
-                        return ToolExecutionOutput::err(
-                            "delegate_subtasks",
-                            format!(
-                                "subtask '{title}' has invalid write target_file '{p}' (must be a relative path inside the workspace)"
-                            ),
-                            started.elapsed().as_millis() as u64,
-                        );
-                    };
-                    if let Some(other_title) = claimed_write_files.get(&norm) {
-                        return ToolExecutionOutput::err(
-                            "delegate_subtasks",
-                            format!(
-                                "overlapping write target_file '{norm}' claimed by both '{other_title}' and '{title}'; write-enabled subtasks must own disjoint target_files"
-                            ),
-                            started.elapsed().as_millis() as u64,
-                        );
-                    }
-                    claimed_write_files.insert(norm.clone(), title.clone());
-                    owned_target_files.push(norm);
-                }
-            }
-            if !file_specs.is_empty() {
-                for (p, line_range) in &file_specs {
-                    let (start_line, end_line) =
-                        line_range.unwrap_or((1, SUBAGENT_TARGET_FILE_MAX_LINES));
-                    match exec_port
-                        .execute_tool(
-                            workspace.clone(),
-                            worktree_path.clone(),
-                            "read_file".into(),
-                            json!({ "path": p, "start_line": start_line, "end_line": end_line }),
-                        )
-                        .await
-                    {
-                        Ok(out) if out.success => {
-                            let truncated_by_tool = out.output.contains("...[truncated]...")
-                                || (line_range.is_none()
-                                    && file_header_indicates_more_lines(
-                                        &out.output,
-                                        SUBAGENT_TARGET_FILE_MAX_LINES,
-                                    ));
-                            attached_files.push(SubagentAttachedFile {
-                                path: p.clone(),
-                                content: Some(out.output),
-                                truncated_by_tool,
-                                status_note: None,
-                            });
-                        }
-                        Ok(out) => {
-                            let reason = out.output.lines().next().unwrap_or("unreadable").trim();
-                            let note = if allow_writes {
-                                "new file — does not exist yet; create it with `file` (`action: \"write\"`)"
-                                    .to_string()
-                            } else {
-                                format!("unavailable: {reason}")
-                            };
-                            attached_files.push(SubagentAttachedFile {
-                                path: p.clone(),
-                                content: None,
-                                truncated_by_tool: false,
-                                status_note: Some(note),
-                            });
-                        }
-                        Err(err) => {
-                            attached_files.push(SubagentAttachedFile {
-                                path: p.clone(),
-                                content: None,
-                                truncated_by_tool: false,
-                                status_note: Some(format!("unavailable: {err}")),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        let single_shot = item
-            .get("single_shot")
-            .and_then(Value::as_bool)
-            .or(batch_single_shot);
-        let task_user_prompt = format!("Subtask: {title}\n\n{raw_prompt}");
-        let full_prompt = render_subagent_user_prompt(
-            &task_user_prompt,
-            &attached_files,
-            parent_context_length.filter(|&c| c >= 24_000),
-        );
-        if requested_writes && owned_target_files.is_empty() {
-            return ToolExecutionOutput::err(
-                "delegate_subtasks",
-                format!("write-enabled subtask '{title}' must declare at least one target_file"),
-                started.elapsed().as_millis() as u64,
-            );
-        }
-
-        // Keep `sys_prompt` invariant across sibling subtasks (putting `Subtask: {title}` in the
-        // user prompt instead) so remote workers reuse the entire system + tool KV-cache prefix
-        // across chunks in a batch.
-        let sys_prompt = if allow_writes {
-            format!(
-                "You are a Symphony write-enabled subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
-                workspace.name,
-                owned_target_files.join(", ")
-            )
-        } else {
-            format!(
-                "You are a Symphony read-only subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
-                workspace.name
-            )
-        };
-
-        specs.push(SubagentTaskSpec {
-            title,
-            system_prompt: sys_prompt,
-            user_prompt: full_prompt,
-            workspace: Some(workspace.clone()),
-            worktree_path: Some(worktree_path.clone()),
-            allow_writes,
-            owned_target_files,
-            prefer_remote_workers,
-            base_user_prompt: (!attached_files.is_empty()).then_some(task_user_prompt),
-            attached_files,
-            local_context_length: parent_context_length,
-            single_shot,
-        });
-    }
-
-    if specs.is_empty() {
-        return ToolExecutionOutput::err(
-            "delegate_subtasks",
-            "no valid subtasks with non-empty prompts were provided",
-            started.elapsed().as_millis() as u64,
-        );
-    }
-
-    match port
-        .delegate_subtasks_with_progress(specs, call_id, progress_tx)
-        .await
-    {
-        Ok(results) => {
-            // Align combined subagent output budget with `cap_tool_output_for_context` and
-            // `MAX_TOOL_OUTPUT_CHARS` (minus per-subagent header/routing/truncation-footer and
-            // background job notice wrapper overhead) so trailing subagents are never amputated.
-            let parent_ceiling = tool_output_context_char_limit(parent_context_length)
-                .unwrap_or(24_000)
-                .min(symphony_exec::MAX_TOOL_OUTPUT_CHARS);
-            let header_reserve = results.len().saturating_mul(260).saturating_add(240);
-            let total_char_budget = parent_ceiling.saturating_sub(header_reserve).max(1_200);
-            let per_subagent_char_budget =
-                (total_char_budget / results.len().max(1)).clamp(150, 24_000);
-
-            let mut rendered = String::new();
-            if skipped_count > 0 {
-                rendered.push_str(&format!(
-                    "[Note: {} subtasks were requested; executed the first {} and skipped {}. Split larger batches across multiple calls if needed.]\n\n",
-                    items.len(),
-                    MAX_DELEGATED_SUBTASKS,
-                    skipped_count
-                ));
-            }
-            let mut all_modified_files: Vec<String> = Vec::new();
-            for (i, r) in results.iter().enumerate() {
-                if i > 0 {
-                    rendered.push_str("\n\n");
-                }
-                for f in &r.modified_files {
-                    if !all_modified_files.contains(f) {
-                        all_modified_files.push(f.clone());
-                    }
-                }
-                let no_tools = symphony_inference::strip_xml_tool_calls(&r.content);
-                let cleaned = strip_think_blocks(&no_tools);
-                let trimmed = cleaned.trim();
-                let body = if trimmed.chars().count() > per_subagent_char_budget {
-                    let clipped: String = trimmed.chars().take(per_subagent_char_budget).collect();
-                    format!("{clipped}\n...[truncated to fit parent context]")
-                } else {
-                    trimmed.to_string()
-                };
-                let attached_line = if r.attachment_summary.is_empty() {
-                    String::new()
-                } else {
-                    format!("[Attached: {}]\n", r.attachment_summary.join(", "))
-                };
-                let truncated_line = if r.truncated {
-                    "[Warning: Subagent hit its output or context token cap — consider splitting into smaller chunks or narrowing the prompt.]\n"
-                } else {
-                    ""
-                };
-                let access_label = if r.allow_writes { "write" } else { "read-only" };
-                rendered.push_str(&format!(
-                    "### Subagent {}: {} ({})\n{}{}{}",
-                    i + 1,
-                    r.title,
-                    access_label,
-                    attached_line,
-                    truncated_line,
-                    body
-                ));
-            }
-            ToolExecutionOutput::ok_with_files(
-                "delegate_subtasks",
-                rendered,
-                started.elapsed().as_millis() as u64,
-                all_modified_files,
-            )
-        }
-        Err(e) => ToolExecutionOutput::err(
-            "delegate_subtasks",
-            e.to_string(),
-            started.elapsed().as_millis() as u64,
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use symphony_core::permissions::PolicyPreset;
 
     #[test]
     fn evaluate_tool_call_gates_file_copy_diff_snapshot_revert_and_redirects_git() {
         let plan = PermissionPolicy::from_preset(PolicyPreset::Plan);
         let agent = PermissionPolicy::from_preset(PolicyPreset::Agent);
-        let sub_ro = PermissionPolicy::from_preset(PolicyPreset::Subagent {
-            allow_writes: false,
-            owned_files: vec![],
-        });
-        let sub_rw = PermissionPolicy::from_preset(PolicyPreset::Subagent {
-            allow_writes: true,
-            owned_files: vec!["src/owned.rs".into()],
-        });
 
-        // diff is read-only: allowed in Plan, Agent, and Subagents
+        // diff is read-only: allowed in Plan and Agent
         assert_eq!(
             evaluate_tool_call(&plan, true, "file", &json!({"action": "diff"})).decision,
             PermissionDecision::Allow
         );
-        assert_eq!(
-            evaluate_tool_call(
-                &sub_ro,
-                true,
-                "file",
-                &json!({"action": "diff", "path": "src/lib.rs"})
-            )
-            .decision,
-            PermissionDecision::Allow
-        );
 
-        // snapshot, revert, copy are denied in Plan and read-only subagent, allowed in Agent
+        // snapshot, revert, copy are denied in Plan, allowed in Agent
         for args in [
             json!({"action": "snapshot", "name": "s1"}),
             json!({"action": "revert", "path": "src/lib.rs"}),
@@ -2532,58 +2061,11 @@ mod tests {
                 "plan should deny {args}"
             );
             assert_eq!(
-                evaluate_tool_call(&sub_ro, false, "file", &args).decision,
-                PermissionDecision::Deny,
-                "read-only subagent should deny {args}"
-            );
-            assert_eq!(
                 evaluate_tool_call(&agent, false, "file", &args).decision,
                 PermissionDecision::Allow,
                 "agent should allow {args}"
             );
         }
-
-        // Writable subagent can revert/copy into owned_files only
-        assert_eq!(
-            evaluate_tool_call(
-                &sub_rw,
-                false,
-                "file",
-                &json!({"action": "revert", "path": "src/owned.rs"})
-            )
-            .decision,
-            PermissionDecision::Allow
-        );
-        assert_eq!(
-            evaluate_tool_call(
-                &sub_rw,
-                false,
-                "file",
-                &json!({"action": "revert", "path": "src/other.rs"})
-            )
-            .decision,
-            PermissionDecision::Deny
-        );
-        assert_eq!(
-            evaluate_tool_call(
-                &sub_rw,
-                false,
-                "file",
-                &json!({"action": "copy", "path": "src/template.rs", "dest_path": "src/owned.rs"})
-            )
-            .decision,
-            PermissionDecision::Allow
-        );
-        assert_eq!(
-            evaluate_tool_call(
-                &sub_rw,
-                false,
-                "file",
-                &json!({"action": "copy", "path": "src/owned.rs", "dest_path": "src/other.rs"})
-            )
-            .decision,
-            PermissionDecision::Deny
-        );
 
         // Hard-denied git binary in run_command redirects the agent to `file` diff/snapshot/revert
         let git_eval = evaluate_tool_call(

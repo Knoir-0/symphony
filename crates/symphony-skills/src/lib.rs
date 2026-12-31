@@ -49,7 +49,6 @@ mod tests {
 
         let catalog = SkillCatalog::discover(Some(&global_dir), Some(&ws_root));
         assert_eq!(catalog.list().len(), 22);
-        assert!(catalog.get("mesh-delegation").is_none());
         assert!(catalog.get("tdd-and-testing").is_some());
         assert!(catalog.get("tdd-feature-builder").is_none());
         assert!(catalog.get("test-coverage-expander").is_none());
@@ -135,23 +134,20 @@ mod tests {
         let agent_tools = reg.tools_for_mode(false);
         assert!(agent_tools.iter().any(|t| t.name == "file"));
         assert!(agent_tools.iter().any(|t| t.name == "symphony_status"));
-        assert!(agent_tools.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!agent_tools.iter().any(|t| t.name == "manage_goal"));
 
         let opted_in = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: true,
-            allow_delegation: false,
+            allow_orchestration: false,
             allowed_permissions: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web"));
-        assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
         assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
 
-        // Plan/read-only mode with delegation enabled exposes read-only context tools, not mutating goal lifecycle tools.
+        // Plan/read-only mode exposes read-only context tools, not mutating goal lifecycle tools.
         assert!(plan_tools.iter().any(|t| t.name == "symphony_status"));
-        assert!(plan_tools.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!plan_tools.iter().any(|t| t.name == "manage_goal"));
 
         let openai_json = ToolRegistry::to_openai_tools_json(&agent_tools);
@@ -574,7 +570,7 @@ mod tests {
         let strict_read = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: false,
-            allow_delegation: true,
+            allow_orchestration: true,
             allowed_permissions: Some(vec![ToolPermission::Read]),
         });
         assert!(strict_read.iter().any(|t| t.name == "file"));
@@ -588,7 +584,7 @@ mod tests {
         let no_delete = reg.tools_for_filter(&ToolFilter {
             read_only: false,
             allow_web_tools: false,
-            allow_delegation: true,
+            allow_orchestration: true,
             allowed_permissions: Some(vec![
                 ToolPermission::Read,
                 ToolPermission::Write,

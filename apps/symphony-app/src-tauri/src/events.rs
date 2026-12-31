@@ -105,10 +105,6 @@ pub enum ChatToolEventPayload {
         output_preview: String,
         modified_files: Vec<String>,
     },
-    SubagentProgress {
-        goal_id: String,
-        update: symphony_orchestrator::SubagentProgressUpdate,
-    },
 }
 
 pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent) {
@@ -274,15 +270,6 @@ pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent)
                     duration_ms,
                     output_preview,
                     modified_files,
-                },
-            );
-        }
-        MeshLiveChatEvent::SubagentProgress { goal_id, update } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::SubagentProgress {
-                    goal_id: goal_id.to_string(),
-                    update,
                 },
             );
         }

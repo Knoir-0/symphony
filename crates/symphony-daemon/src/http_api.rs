@@ -37,7 +37,6 @@ use symphony_mesh::{
     JoinMeshRequest, MeshManager, PairedPeerStatusView, PairingTicketWithQr,
     RemoteAgentChatSseEvent, SendChatTurnRequest, SubtaskDispatchRequest, SubtaskDispatchResult,
 };
-use symphony_orchestrator::ActiveDelegationView;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -170,8 +169,6 @@ pub struct DaemonStatusResponse {
     pub code_exec_enabled: bool,
     #[serde(default)]
     pub workspaces_count: usize,
-    #[serde(default)]
-    pub active_delegations: Vec<ActiveDelegationView>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -369,9 +366,6 @@ pub enum DaemonChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
-    SubagentProgress {
-        update: symphony_orchestrator::SubagentProgressUpdate,
-    },
     Done {
         response: ChatTurnResponse,
     },
@@ -447,7 +441,6 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/approvals/:approval_id/resolve",
             post(handle_resolve_permission_approval),
         )
-        .route("/v1/orchestrator/delegations", get(handle_list_delegations))
         .route("/v1/mesh/fleet", get(handle_mesh_fleet))
         .route("/v1/mesh/sync", post(handle_mesh_sync))
         .route("/v1/mesh/subtasks", post(handle_mesh_dispatch_subtask))
@@ -705,7 +698,6 @@ async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Daem
 
     let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
     let workspaces_count = st.mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
-    let active_delegations = st.mesh.list_active_delegations().await;
     let code_exec_enabled = st.runtime.code_exec_enabled();
 
     Ok(Json(DaemonStatusResponse {
@@ -738,7 +730,6 @@ async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Daem
         goals_count: goals.len(),
         code_exec_enabled,
         workspaces_count,
-        active_delegations,
     }))
 }
 
@@ -801,12 +792,6 @@ async fn handle_remove_workspace(
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(DeleteResponse { deleted }))
-}
-
-async fn handle_list_delegations(
-    State(st): State<Arc<DaemonHttpState>>,
-) -> ApiResult<Vec<ActiveDelegationView>> {
-    Ok(Json(st.mesh.list_active_delegations().await))
 }
 
 async fn handle_idle_status(
@@ -1311,9 +1296,6 @@ async fn handle_chat_completions(
                     output_preview,
                     modified_files,
                 }),
-                RemoteAgentChatSseEvent::SubagentProgress { update } => {
-                    Some(DaemonChatSseEvent::SubagentProgress { update })
-                }
                 RemoteAgentChatSseEvent::Done { .. } | RemoteAgentChatSseEvent::Error { .. } => {
                     None
                 }

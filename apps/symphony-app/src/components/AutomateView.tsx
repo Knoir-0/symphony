@@ -2054,7 +2054,7 @@ export function AutomateView({
                           />
                           <span>
                             Isolated internal snapshots · Selective undo per
-                            run, subagent &amp; file
+                            run &amp; file
                           </span>
                         </span>,
                         <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
@@ -2063,8 +2063,8 @@ export function AutomateView({
                             aria-hidden="true"
                           />
                           <span>
-                            Isolated internal checkpoints per run &amp; subagent
-                            (never touches your Git repo)
+                            Isolated internal checkpoints per run (never touches
+                            your Git repo)
                           </span>
                         </span>,
                       )}

@@ -1,166 +1,27 @@
-mod delegation;
 mod local_exec;
-mod scheduling;
 
 pub use local_exec::LocalWorkspaceExecPort;
 
-use delegation::SubagentProgressCtx;
-
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use symphony_core::domain::{NodeId, RegisteredWorkspace};
-use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::{
     ApplyChangesResult, ToolExecutionOutput, WorkspaceFileContent, WorkspaceSnapshot,
 };
-use tokio::sync::{Mutex as AsyncMutex, Notify};
-use uuid::Uuid;
 
+use crate::agent_loop::{MeshDeviceStatus, MeshStatusPort, MeshStatusReport};
 use crate::ElectionCandidate;
-use symphony_inference::{AgentChatMessage, ToolCallRequest};
-use symphony_skills::McpClientManager;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Live summary of an in-flight worker delegation surfaced in Mission Control (`PLAN.md` §8.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveDelegationView {
-    pub goal_id: Uuid,
-    pub goal_title: String,
-    pub task_id: Uuid,
-    pub task_title: String,
-    pub worker_node_id: String,
-    pub worker_display_name: String,
-    pub is_remote_worker: bool,
-    pub yield_handoffs: u32,
-    pub started_at: DateTime<Utc>,
-}
-
-/// Output payload returned by a worker or local Conductor LLM completion.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkerCompletionPayload {
-    pub content: String,
-    pub tokens_generated: u32,
-    pub tok_per_sec: f32,
-    pub model_id: String,
-    pub responder_node_id: NodeId,
-    pub responder_display_name: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<ToolCallRequest>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefill_ms: Option<u64>,
-    #[serde(default)]
-    pub truncated: bool,
-}
-
-/// Outcome of dispatching a single attempt of a preemptible subtask to an idle worker.
-#[derive(Debug, Clone)]
-pub enum WorkerSubtaskStep {
-    Completed(WorkerCompletionPayload),
-    Yielded(YieldEvent),
-}
-
-/// Port implemented by `symphony-mesh` for routing inference subtasks to idle LAN workers & Conductor.
+/// Port implemented by `symphony-mesh` for inspecting local node identity and LAN peer candidates.
 pub trait InferenceMeshPort: Send + Sync {
     fn local_node_identity(&self) -> Result<(NodeId, String)>;
     fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>>;
-    fn execute_on_remote_worker(
-        &self,
-        worker_id: NodeId,
-        task_id: Uuid,
-        lease_id: Uuid,
-        system_prompt: String,
-        user_prompt: String,
-    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>>;
-    fn execute_on_local_conductor(
-        &self,
-        system_prompt: String,
-        user_prompt: String,
-    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>>;
-
-    /// Structured multi-turn + OpenAI tool-schema execution on a remote idle worker.
-    /// Defaults to flattening `messages` into `execute_on_remote_worker` for mock/legacy adapters.
-    fn execute_on_remote_worker_with_tools(
-        &self,
-        worker_id: NodeId,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: Vec<AgentChatMessage>,
-        _openai_tools: Vec<serde_json::Value>,
-    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
-        let (sys, transcript) = flatten_agent_messages(&messages);
-        self.execute_on_remote_worker(worker_id, task_id, lease_id, sys, transcript)
-    }
-
-    /// Variant of [`Self::execute_on_remote_worker_with_tools`] that reports throttled live
-    /// token counts while a remote worker is streaming its reply.
-    fn execute_on_remote_worker_with_tools_streaming(
-        &self,
-        worker_id: NodeId,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: Vec<AgentChatMessage>,
-        openai_tools: Vec<serde_json::Value>,
-        _on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
-    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
-        self.execute_on_remote_worker_with_tools(
-            worker_id,
-            task_id,
-            lease_id,
-            messages,
-            openai_tools,
-        )
-    }
-
-    /// Structured multi-turn + OpenAI tool-schema execution on the local Conductor.
-    /// Defaults to flattening `messages` into `execute_on_local_conductor` for mock/legacy adapters.
-    fn execute_on_local_conductor_with_tools(
-        &self,
-        messages: Vec<AgentChatMessage>,
-        _openai_tools: Vec<serde_json::Value>,
-    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
-        let (sys, transcript) = flatten_agent_messages(&messages);
-        self.execute_on_local_conductor(sys, transcript)
-    }
-}
-
-pub(super) fn flatten_agent_messages(messages: &[AgentChatMessage]) -> (String, String) {
-    let sys = messages
-        .iter()
-        .find(|m| m.role == "system")
-        .and_then(|m| m.content.clone())
-        .unwrap_or_default();
-
-    let mut transcript = String::new();
-    for m in messages.iter().filter(|m| m.role != "system") {
-        let body = m.content.as_deref().unwrap_or("");
-        match m.role.as_str() {
-            "user" => {
-                if !transcript.is_empty() {
-                    transcript.push_str("\n\n");
-                }
-                transcript.push_str(body);
-            }
-            "assistant" => {
-                transcript.push_str("\n\n[Assistant]\n");
-                transcript.push_str(body);
-            }
-            "tool" => {
-                let cid = m.tool_call_id.as_deref().unwrap_or("tool");
-                transcript.push_str(&format!("\n\n[Tool Result `{cid}`]\n{body}"));
-            }
-            _ => {}
-        }
-    }
-    (sys, transcript)
 }
 
 /// Port implemented by `symphony-mesh` / `symphony-exec` for executing scoped workspace
@@ -232,178 +93,115 @@ pub trait WorkspaceExecPort: Send + Sync {
     }
 }
 
-/// Wraps a `WorkspaceExecPort` with a per-worktree async mutex that serializes mutating tool
-/// invocations across parallel Coder wave tasks while allowing read-only tools to run concurrently.
-pub(super) struct WorktreeWriteLockExecPort {
-    pub(super) inner: Arc<dyn WorkspaceExecPort>,
-    write_lock: Arc<AsyncMutex<()>>,
-}
-
-impl WorktreeWriteLockExecPort {
-    fn is_mutating_tool(tool_name: &str, arguments: &serde_json::Value) -> bool {
-        let (canon_name, canon_args) =
-            symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
-        match canon_name.as_str() {
-            "file" => !matches!(
-                canon_args.get("action").and_then(serde_json::Value::as_str),
-                Some("read")
-            ),
-            _ => false,
-        }
-    }
-}
-
-impl WorkspaceExecPort for WorktreeWriteLockExecPort {
-    fn snapshot_files(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-    ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
-        self.inner.snapshot_files(workspace, worktree_path)
-    }
-
-    fn read_files(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        paths: Vec<String>,
-    ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
-        self.inner.read_files(workspace, worktree_path, paths)
-    }
-
-    fn apply_coder_output(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        raw_output: String,
-    ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
-        self.inner
-            .apply_coder_output(workspace, worktree_path, raw_output)
-    }
-
-    fn execute_tool(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        tool_name: String,
-        arguments: serde_json::Value,
-    ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
-        let inner = Arc::clone(&self.inner);
-        let lock = Arc::clone(&self.write_lock);
-        Box::pin(async move {
-            if Self::is_mutating_tool(&tool_name, &arguments) {
-                let _guard = lock.lock().await;
-                inner
-                    .execute_tool(workspace, worktree_path, tool_name, arguments)
-                    .await
-            } else {
-                inner
-                    .execute_tool(workspace, worktree_path, tool_name, arguments)
-                    .await
-            }
-        })
-    }
-
-    fn list_scratch_snapshots(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-    ) -> BoxFuture<'_, Result<Vec<String>>> {
-        self.inner.list_scratch_snapshots(workspace, worktree_path)
-    }
-}
-
-pub(super) const MAX_WORKER_HANDOFFS_PER_TASK: usize = 4;
-pub(super) const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
-pub(super) const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
-pub(super) const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
-pub(super) const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
-pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &["file", "files"];
-pub(super) const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["file"];
-
-/// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.
-pub(super) struct WorkerSlotGuard {
-    slots: Arc<StdMutex<HashMap<NodeId, usize>>>,
-    slot_released: Arc<Notify>,
-    worker_id: NodeId,
-}
-
-impl Drop for WorkerSlotGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.slots.lock() {
-            if let Some(count) = guard.get_mut(&self.worker_id) {
-                if *count <= 1 {
-                    guard.remove(&self.worker_id);
-                } else {
-                    *count -= 1;
-                }
-            }
-        }
-        self.slot_released.notify_waiters();
-    }
-}
-
-/// Multi-Agent Orchestrator Engine for subagent delegation across the mesh.
+/// Mesh Orchestrator Engine providing fleet status inspection.
 #[derive(Clone)]
 pub struct OrchestratorEngine {
     store: SymphonyStore,
     mesh_port: Arc<dyn InferenceMeshPort>,
-    exec_port: Arc<dyn WorkspaceExecPort>,
-    global_skills_dir: Option<std::path::PathBuf>,
-    mcp_manager: Option<McpClientManager>,
-    active_delegations: Arc<RwLock<BTreeMap<Uuid, ActiveDelegationView>>>,
-    /// Per-worker in-flight concurrency counter preventing parallel subagent batches from piling onto one peer.
-    in_flight_slots: Arc<StdMutex<HashMap<NodeId, usize>>>,
-    slot_released: Arc<Notify>,
-    max_slots_per_worker: usize,
-    /// Sticky worker affinity per subagent task so multi-turn ReAct loops reuse KV cache on the same peer.
-    task_worker_affinity: Arc<RwLock<HashMap<Uuid, NodeId>>>,
 }
 
 impl OrchestratorEngine {
-    pub fn new(
-        store: SymphonyStore,
-        mesh_port: Arc<dyn InferenceMeshPort>,
-        exec_port: Arc<dyn WorkspaceExecPort>,
-    ) -> Self {
-        Self {
-            store,
-            mesh_port,
-            exec_port,
-            global_skills_dir: None,
-            mcp_manager: None,
-            active_delegations: Arc::new(RwLock::new(BTreeMap::new())),
-            in_flight_slots: Arc::new(StdMutex::new(HashMap::new())),
-            slot_released: Arc::new(Notify::new()),
-            max_slots_per_worker: DEFAULT_MAX_SLOTS_PER_WORKER,
-            task_worker_affinity: Arc::new(RwLock::new(HashMap::new())),
-        }
-    }
-
-    pub fn with_max_slots_per_worker(mut self, max_slots: usize) -> Self {
-        self.max_slots_per_worker = max_slots.max(1);
-        self
-    }
-
-    pub fn with_global_skills_dir(mut self, dir: std::path::PathBuf) -> Self {
-        self.global_skills_dir = Some(dir);
-        self
-    }
-
-    pub fn with_mcp_manager(mut self, mcp: McpClientManager) -> Self {
-        self.mcp_manager = Some(mcp);
-        self
+    pub fn new(store: SymphonyStore, mesh_port: Arc<dyn InferenceMeshPort>) -> Self {
+        Self { store, mesh_port }
     }
 
     pub fn store(&self) -> &SymphonyStore {
         &self.store
     }
+}
 
-    /// Returns all currently executing subtask delegations.
-    pub fn list_active_delegations(&self) -> Vec<ActiveDelegationView> {
-        self.active_delegations
-            .read()
-            .map(|m| m.values().cloned().collect())
-            .unwrap_or_default()
+impl MeshStatusPort for OrchestratorEngine {
+    fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+        Box::pin(async move {
+            let (local_id, local_name) = self.mesh_port.local_node_identity()?;
+            let candidates = self.mesh_port.list_worker_candidates().await?;
+
+            let mut by_node: BTreeMap<String, MeshDeviceStatus> = BTreeMap::new();
+            for cand in candidates {
+                let node_key = cand.manifest.node_id.to_string();
+                let available = cand.manifest.compute.share_enabled
+                    && cand
+                        .manifest
+                        .has_capability(symphony_core::domain::NodeCapability::Inference)
+                    && cand.manifest.state.is_available_for_work()
+                    && !matches!(
+                        cand.manifest.power.thermal,
+                        symphony_core::domain::ThermalStatus::Serious
+                            | symphony_core::domain::ThermalStatus::Critical
+                    )
+                    && (cand.manifest.compute.loaded_model.is_some() || cand.has_cached_models);
+
+                by_node.insert(
+                    node_key.clone(),
+                    MeshDeviceStatus {
+                        node_id: node_key,
+                        display_name: cand.manifest.display_name,
+                        online: true,
+                        platform: Some(cand.platform),
+                        state: Some(cand.manifest.state),
+                        share_enabled: cand.manifest.compute.share_enabled,
+                        available_for_work: available,
+                        capabilities: cand.manifest.capabilities,
+                        loaded_model: cand.manifest.compute.loaded_model,
+                        has_cached_models: cand.has_cached_models,
+                        param_billions: cand.manifest.compute.param_billions,
+                        context_length: cand.manifest.compute.context_length,
+                        bench_tok_per_sec: cand.manifest.compute.bench_tok_per_sec,
+                        free_mem_mb: cand.manifest.compute.free_mem_mb,
+                        on_ac: Some(cand.manifest.power.on_ac),
+                        battery_pct: Some(cand.manifest.power.battery_pct),
+                        thermal: Some(cand.manifest.power.thermal),
+                        peak_silicon_temp_c: cand.manifest.power.peak_silicon_temp_c(),
+                        battery_temp_c: cand.manifest.power.battery_temp_c,
+                    },
+                );
+            }
+
+            if let Ok(paired_peers) = self.store.list_peers() {
+                for peer in paired_peers {
+                    let node_key = peer.node_id.to_string();
+                    if peer.node_id == local_id || by_node.contains_key(&node_key) {
+                        continue;
+                    }
+                    by_node.insert(
+                        node_key.clone(),
+                        MeshDeviceStatus {
+                            node_id: node_key,
+                            display_name: peer.display_name,
+                            online: false,
+                            platform: None,
+                            state: None,
+                            share_enabled: false,
+                            available_for_work: false,
+                            capabilities: Vec::new(),
+                            loaded_model: None,
+                            has_cached_models: false,
+                            param_billions: 0,
+                            context_length: 0,
+                            bench_tok_per_sec: 0.0,
+                            free_mem_mb: 0,
+                            on_ac: None,
+                            battery_pct: None,
+                            thermal: None,
+                            peak_silicon_temp_c: None,
+                            battery_temp_c: None,
+                        },
+                    );
+                }
+            }
+
+            Ok(MeshStatusReport {
+                local_node_id: local_id.to_string(),
+                local_display_name: local_name,
+                devices: by_node.into_values().collect(),
+            })
+        })
+    }
+
+    fn local_node_identity(&self) -> Option<(String, String)> {
+        self.mesh_port
+            .local_node_identity()
+            .ok()
+            .map(|(id, name)| (id.to_string(), name))
     }
 }

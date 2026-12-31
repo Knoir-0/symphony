@@ -24,8 +24,7 @@ use symphony_inference::{
 };
 use symphony_orchestrator::{
     run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent,
-    ApprovalWaiterPort, BoxFuture, LocalWorkspaceExecPort, SubagentDelegationPort,
-    WorkspaceExecPort,
+    ApprovalWaiterPort, BoxFuture, LocalWorkspaceExecPort, MeshStatusPort, WorkspaceExecPort,
 };
 use symphony_skills::{
     default_global_skills_dir, load_disabled_tools, McpClientManager, SkillCatalog, ToolRegistry,
@@ -165,12 +164,6 @@ fn emit_agent_event(
             output_preview: output_preview.clone(),
             modified_files: modified_files.clone(),
         }),
-        RemoteAgentChatSseEvent::SubagentProgress { update } => {
-            Some(MeshLiveChatEvent::SubagentProgress {
-                goal_id,
-                update: update.clone(),
-            })
-        }
         RemoteAgentChatSseEvent::Done { .. } | RemoteAgentChatSseEvent::Error { .. } => None,
     };
     if let Some(live) = live_evt {
@@ -1418,262 +1411,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let workspace_id_for_sync = loop_cfg.workspace.id;
     let created_checkpoint_ids: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
 
-    struct CheckpointingDelegationPort {
-        inner: Arc<dyn SubagentDelegationPort>,
-        store: symphony_core::SymphonyStore,
-        workspace_id: Uuid,
-        goal_id: Uuid,
-        run_id: Option<Uuid>,
-        store_git_dir: std::path::PathBuf,
-        workspace_root: String,
-        enabled: bool,
-        created_ids: Arc<Mutex<Vec<Uuid>>>,
-    }
-
-    impl CheckpointingDelegationPort {
-        fn record_single_checkpoint(
-            &self,
-            agent_role: &str,
-            agent_label: String,
-            summary: String,
-            modified_files: Vec<String>,
-        ) {
-            if !self.enabled || modified_files.is_empty() {
-                return;
-            }
-            let cp_id = Uuid::now_v7();
-            match symphony_exec::create_checkpoint_commit(
-                &self.store_git_dir,
-                std::path::Path::new(&self.workspace_root),
-                &symphony_exec::CreateCheckpointCommitRequest {
-                    checkpoint_id: cp_id,
-                    goal_id: self.goal_id,
-                    run_id: self.run_id,
-                    agent_role: agent_role.to_string(),
-                    agent_label: agent_label.clone(),
-                    summary: summary.clone(),
-                    modified_files,
-                },
-            ) {
-                Ok(Some(committed)) => {
-                    let cp = symphony_core::domain::ChangeCheckpoint {
-                        id: cp_id,
-                        workspace_id: self.workspace_id,
-                        goal_id: self.goal_id,
-                        run_id: self.run_id,
-                        turn_message_id: None,
-                        agent_role: agent_role.to_string(),
-                        agent_label,
-                        branch_name: "internal".into(),
-                        worktree_path: self.workspace_root.clone(),
-                        commit_sha: committed.commit_sha,
-                        parent_sha: committed.parent_sha,
-                        summary,
-                        status: symphony_core::domain::CheckpointStatus::Active,
-                        reverted_by_sha: None,
-                        created_at: chrono::Utc::now(),
-                        reverted_at: None,
-                        files: committed
-                            .files
-                            .into_iter()
-                            .map(|f| symphony_core::domain::ChangeCheckpointFile {
-                                checkpoint_id: cp_id,
-                                file_path: f.file_path,
-                                additions: f.additions,
-                                deletions: f.deletions,
-                                status: symphony_core::domain::CheckpointFileStatus::Active,
-                                reverted_by_sha: None,
-                            })
-                            .collect(),
-                    };
-                    if self.store.insert_change_checkpoint(&cp).is_ok() {
-                        if let Ok(mut guard) = self.created_ids.lock() {
-                            guard.push(cp_id);
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::warn!(
-                        goal_id = %self.goal_id,
-                        agent_role = %agent_role,
-                        error = %err,
-                        "skipped internal checkpoint commit"
-                    );
-                }
-            }
-        }
-
-        /// Flushes any dirty edits already made by the Main Agent before write-enabled subagents
-        /// execute, so subagent checkpoints never steal prior Main Agent changes.
-        fn flush_main_agent_dirty_before_delegation(&self) {
-            if !self.enabled {
-                return;
-            }
-            let dirty = symphony_exec::list_dirty_internal_files(
-                &self.store_git_dir,
-                std::path::Path::new(&self.workspace_root),
-            );
-            if !dirty.is_empty() {
-                self.record_single_checkpoint(
-                    "conductor",
-                    "Main Agent".into(),
-                    "Edits before subagent delegation".into(),
-                    dirty,
-                );
-            }
-        }
-
-        fn subtasks_have_overlapping_writes(
-            subtasks: &[symphony_orchestrator::SubagentTaskSpec],
-        ) -> bool {
-            let writers: Vec<&symphony_orchestrator::SubagentTaskSpec> =
-                subtasks.iter().filter(|s| s.allow_writes).collect();
-            if writers.len() <= 1 {
-                return false;
-            }
-            let mut seen = std::collections::HashSet::new();
-            for w in writers {
-                if w.owned_target_files.is_empty() {
-                    return true;
-                }
-                for f in &w.owned_target_files {
-                    let norm = f.trim().trim_start_matches("./").replace('\\', "/");
-                    if !seen.insert(norm) {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-
-        fn record_subagent_checkpoints(
-            &self,
-            results: &[symphony_orchestrator::SubagentTaskResult],
-            include_dirty_fallback: bool,
-        ) {
-            if !self.enabled {
-                return;
-            }
-            for sub in results {
-                let mut files = sub.modified_files.clone();
-                if include_dirty_fallback {
-                    for dirty in symphony_exec::list_dirty_internal_files(
-                        &self.store_git_dir,
-                        std::path::Path::new(&self.workspace_root),
-                    ) {
-                        if !files.contains(&dirty) {
-                            files.push(dirty);
-                        }
-                    }
-                }
-                if files.is_empty() {
-                    continue;
-                }
-                let label = format!("Subagent · {}", sub.title.trim());
-                let summary = sub
-                    .content
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or(sub.title.as_str())
-                    .trim()
-                    .chars()
-                    .take(120)
-                    .collect::<String>();
-                self.record_single_checkpoint("subagent", label, summary, files);
-            }
-        }
-    }
-
-    impl SubagentDelegationPort for CheckpointingDelegationPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<symphony_orchestrator::SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<symphony_orchestrator::SubagentTaskResult>>> {
-            Box::pin(async move {
-                let has_writers = subtasks.iter().any(|s| s.allow_writes);
-                if has_writers {
-                    self.flush_main_agent_dirty_before_delegation();
-                }
-                if has_writers && Self::subtasks_have_overlapping_writes(&subtasks) {
-                    let mut all_results = Vec::with_capacity(subtasks.len());
-                    for spec in subtasks {
-                        let is_writer = spec.allow_writes;
-                        let batch = self.inner.delegate_subtasks(vec![spec]).await?;
-                        self.record_subagent_checkpoints(&batch, is_writer);
-                        all_results.extend(batch);
-                    }
-                    return Ok(all_results);
-                }
-                let single_writer =
-                    subtasks.iter().filter(|s| s.allow_writes).count() == 1 && subtasks.len() == 1;
-                let results = self.inner.delegate_subtasks(subtasks).await?;
-                self.record_subagent_checkpoints(&results, single_writer);
-                Ok(results)
-            })
-        }
-
-        fn delegate_subtasks_with_progress(
-            &self,
-            subtasks: Vec<symphony_orchestrator::SubagentTaskSpec>,
-            call_id: String,
-            progress_tx: Option<
-                tokio::sync::mpsc::UnboundedSender<symphony_orchestrator::SubagentProgressUpdate>,
-            >,
-        ) -> BoxFuture<'_, Result<Vec<symphony_orchestrator::SubagentTaskResult>>> {
-            Box::pin(async move {
-                let has_writers = subtasks.iter().any(|s| s.allow_writes);
-                if has_writers {
-                    self.flush_main_agent_dirty_before_delegation();
-                }
-                if has_writers && Self::subtasks_have_overlapping_writes(&subtasks) {
-                    let mut all_results = Vec::with_capacity(subtasks.len());
-                    for spec in subtasks {
-                        let is_writer = spec.allow_writes;
-                        let batch = self
-                            .inner
-                            .delegate_subtasks_with_progress(
-                                vec![spec],
-                                call_id.clone(),
-                                progress_tx.clone(),
-                            )
-                            .await?;
-                        self.record_subagent_checkpoints(&batch, is_writer);
-                        all_results.extend(batch);
-                    }
-                    return Ok(all_results);
-                }
-                let single_writer =
-                    subtasks.iter().filter(|s| s.allow_writes).count() == 1 && subtasks.len() == 1;
-                let results = self
-                    .inner
-                    .delegate_subtasks_with_progress(subtasks, call_id, progress_tx)
-                    .await?;
-                self.record_subagent_checkpoints(&results, single_writer);
-                Ok(results)
-            })
-        }
-
-        fn mesh_status(&self) -> BoxFuture<'_, Result<symphony_orchestrator::MeshStatusReport>> {
-            self.inner.mesh_status()
-        }
-
-        fn active_delegations(&self) -> Vec<symphony_orchestrator::ActiveDelegationView> {
-            self.inner.active_delegations()
-        }
-    }
-
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(CheckpointingDelegationPort {
-        inner: Arc::new(mesh.orchestrator()),
-        store: runtime.store().clone(),
-        workspace_id: workspace.id,
-        goal_id,
-        run_id: active_run_id,
-        store_git_dir: checkpoint_store_dir.clone(),
-        workspace_root: workspace.root_path.clone(),
-        enabled: checkpointing_enabled,
-        created_ids: Arc::clone(&created_checkpoint_ids),
-    });
+    let mesh_status_port: Arc<dyn MeshStatusPort> = Arc::new(mesh.orchestrator());
     let loop_res = run_agent_loop(
         &loop_cfg,
         &sys_prompt,
@@ -1686,7 +1424,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: Some(mcp),
-            delegation_port: Some(delegation_port),
+            mesh_status_port: Some(mesh_status_port),
             approval_waiter: Some(approval_waiter),
             cancel_token: Some(cancel_token.clone()),
         },
@@ -1779,9 +1517,6 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     output_preview,
                     modified_files,
                 }),
-                AgentLoopEvent::SubagentProgress(update) => {
-                    Some(RemoteAgentChatSseEvent::SubagentProgress { update })
-                }
                 AgentLoopEvent::ApprovalRequired { .. } => None,
             };
             if let Some(sse_evt) = mapped {

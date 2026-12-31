@@ -212,7 +212,7 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -337,7 +337,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -512,7 +512,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -726,7 +726,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -938,7 +938,7 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -952,515 +952,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
     assert!(res
         .final_content
         .contains("Both background jobs completed cleanly"));
-}
-
-#[tokio::test]
-async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("demo", repo.display().to_string(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(Some(ws.id), "Bg delegation", "Delegate in background", None)
-        .unwrap();
-
-    struct MockDelegationPort;
-    impl SubagentDelegationPort for MockDelegationPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: "Peer analysis complete".into(),
-                        responder_display_name: "Mac Studio".into(),
-                        model_id: "qwen-32b".into(),
-                        tok_per_sec: 55.0,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-
-        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
-            Box::pin(async {
-                Ok(MeshStatusReport {
-                    local_node_id: "node_local".into(),
-                    local_display_name: "MacBook".into(),
-                    devices: vec![MeshDeviceStatus {
-                        node_id: "node_peer".into(),
-                        display_name: "Mac Studio".into(),
-                        online: true,
-                        platform: Some(PlatformTarget::LinuxX86_64),
-                        state: Some(NodeLifecycleState::ModelWarm),
-                        share_enabled: true,
-                        available_for_work: true,
-                        capabilities: vec![NodeCapability::Inference],
-                        loaded_model: Some("qwen-32b".into()),
-                        has_cached_models: true,
-                        param_billions: 32,
-                        context_length: 32_768,
-                        bench_tok_per_sec: 55.0,
-                        free_mem_mb: 24_000,
-                        on_ac: Some(true),
-                        battery_pct: None,
-                        thermal: Some(ThermalStatus::Nominal),
-                        peak_silicon_temp_c: Some(50.0),
-                        battery_temp_c: None,
-                        in_flight_slots: 0,
-                        max_slots: 1,
-                        peer_profile: None,
-                    }],
-                    active_delegations: Vec::new(),
-                })
-            })
-        }
-    }
-
-    struct BgDelegationLlm {
-        step: AtomicUsize,
-        saw_peer_result: std::sync::atomic::AtomicBool,
-    }
-
-    impl AgentLlmPort for BgDelegationLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<Value>,
-        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            Box::pin(async move {
-                let s = self.step.fetch_add(1, Ordering::SeqCst);
-                match s {
-                    0 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "d1".into(),
-                            name: "delegate_subtasks".into(),
-                            arguments: json!({
-                                "background": true,
-                                "subtasks": [{ "title": "Audit auth", "prompt": "Check auth flow" }]
-                            }),
-                            thought_signature: None,
-                        }],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    1 => Ok(ToolChatCompletionOutput {
-                        content: "Waiting for background delegation...".into(),
-                        tool_calls: vec![],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    _ => {
-                        if messages.iter().any(|m| {
-                            m.role == "user"
-                                && m.content
-                                    .as_deref()
-                                    .map(|c| c.contains("Peer analysis complete"))
-                                    .unwrap_or(false)
-                        }) {
-                            self.saw_peer_result.store(true, Ordering::SeqCst);
-                        }
-                        Ok(ToolChatCompletionOutput {
-                            content: "Delegation complete.".into(),
-                            tool_calls: vec![],
-                            tokens_generated: 10,
-                            tok_per_sec: 50.0,
-                            model_id: "test-model".into(),
-                            ..Default::default()
-                        })
-                    }
-                }
-            })
-        }
-    }
-
-    let cfg = AgentLoopConfig {
-        max_turns: Some(5),
-        context_length: Some(16_384),
-        read_only: true,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws.clone(),
-        worktree_path: repo.display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        model_tier: None,
-        background_tool_grace_ms: None,
-        trust_profile_override: None,
-        approval_timeout_secs: None,
-    };
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(MockDelegationPort);
-    let llm = BgDelegationLlm {
-        step: AtomicUsize::new(0),
-        saw_peer_result: std::sync::atomic::AtomicBool::new(false),
-    };
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(&repo));
-
-    let res = run_agent_loop(
-        &cfg,
-        "You are a researcher.",
-        "Audit auth in background",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(delegation_port),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-
-    assert!(llm.saw_peer_result.load(Ordering::SeqCst));
-    assert!(res.final_content.contains("Delegation complete"));
-}
-
-#[tokio::test]
-async fn delegate_subtasks_runs_synchronously_when_solo() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("demo", repo.display().to_string(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(Some(ws.id), "Solo delegation", "Run solo subtask", None)
-        .unwrap();
-
-    struct SoloDelegationPort;
-    impl SubagentDelegationPort for SoloDelegationPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: "Solo isolated findings".into(),
-                        responder_display_name: "MacBook".into(),
-                        model_id: "qwen-32b".into(),
-                        tok_per_sec: 45.0,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-    }
-
-    struct SoloDelegationLlm {
-        step: AtomicUsize,
-        saw_inline_result: std::sync::atomic::AtomicBool,
-    }
-    impl AgentLlmPort for SoloDelegationLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<Value>,
-        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            Box::pin(async move {
-                let s = self.step.fetch_add(1, Ordering::SeqCst);
-                match s {
-                    0 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "d-solo".into(),
-                            name: "delegate_subtasks".into(),
-                            arguments: json!({
-                                "background": true,
-                                "subtasks": [{ "title": "Audit auth", "prompt": "Check auth flow" }]
-                            }),
-                            thought_signature: None,
-                        }],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    _ => {
-                        if messages.iter().any(|m| {
-                            m.role == "tool"
-                                && m.content
-                                    .as_deref()
-                                    .map(|c| {
-                                        c.contains("Solo isolated findings")
-                                            && !c.contains("MacBook")
-                                            && !c.contains("tok/s")
-                                    })
-                                    .unwrap_or(false)
-                        }) {
-                            self.saw_inline_result.store(true, Ordering::SeqCst);
-                        }
-                        Ok(ToolChatCompletionOutput {
-                            content: "Solo delegation done.".into(),
-                            tool_calls: vec![],
-                            tokens_generated: 10,
-                            tok_per_sec: 50.0,
-                            model_id: "test-model".into(),
-                            ..Default::default()
-                        })
-                    }
-                }
-            })
-        }
-    }
-
-    let cfg = AgentLoopConfig {
-        max_turns: Some(5),
-        context_length: Some(16_384),
-        read_only: true,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws.clone(),
-        worktree_path: repo.display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        model_tier: None,
-        background_tool_grace_ms: Some(10),
-        trust_profile_override: None,
-        approval_timeout_secs: None,
-    };
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(SoloDelegationPort);
-    let llm = SoloDelegationLlm {
-        step: AtomicUsize::new(0),
-        saw_inline_result: std::sync::atomic::AtomicBool::new(false),
-    };
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(&repo));
-    let mut events = Vec::new();
-
-    let res = run_agent_loop(
-        &cfg,
-        "You are a researcher.",
-        "Audit auth solo",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(delegation_port),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |ev| events.push(ev),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(res.final_content, "Solo delegation done.");
-    assert!(llm.saw_inline_result.load(Ordering::SeqCst));
-    assert!(
-        !events
-            .iter()
-            .any(|ev| matches!(ev, AgentLoopEvent::ToolBackgrounded { .. })),
-        "solo delegate_subtasks must run synchronously without detaching"
-    );
-}
-
-#[tokio::test]
-async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
-
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("demo", repo.display().to_string(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(
-            Some(ws.id),
-            "Concurrent delegation",
-            "Read and delegate",
-            None,
-        )
-        .unwrap();
-
-    struct FastDelegationPort;
-    impl SubagentDelegationPort for FastDelegationPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: "Subagent brief ready".into(),
-                        responder_display_name: "Peer".into(),
-                        model_id: "qwen".into(),
-                        tok_per_sec: 40.0,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-    }
-
-    struct ConcurrentLlm {
-        step: AtomicUsize,
-        saw_subagent: std::sync::atomic::AtomicBool,
-    }
-    impl AgentLlmPort for ConcurrentLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<Value>,
-        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            Box::pin(async move {
-                match self.step.fetch_add(1, Ordering::SeqCst) {
-                    0 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![
-                            ToolCallRequest {
-                                id: "c1".into(),
-                                name: "read_file".into(),
-                                arguments: json!({ "path": "README.md" }),
-                                thought_signature: None,
-                            },
-                            ToolCallRequest {
-                                id: "c2".into(),
-                                name: "delegate_subtasks".into(),
-                                arguments: json!({
-                                    "subtasks": [{ "title": "Audit", "prompt": "Check docs" }]
-                                }),
-                                thought_signature: None,
-                            },
-                        ],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    _ => {
-                        if messages.iter().any(|m| {
-                            m.role == "tool"
-                                && m.tool_call_id.as_deref() == Some("c2")
-                                && m.content
-                                    .as_deref()
-                                    .map(|c| c.contains("Subagent brief ready"))
-                                    .unwrap_or(false)
-                        }) {
-                            self.saw_subagent.store(true, Ordering::SeqCst);
-                        }
-                        Ok(ToolChatCompletionOutput {
-                            content: "Done.".into(),
-                            tool_calls: vec![],
-                            tokens_generated: 5,
-                            tok_per_sec: 50.0,
-                            model_id: "test-model".into(),
-                            ..Default::default()
-                        })
-                    }
-                }
-            })
-        }
-    }
-
-    let cfg = AgentLoopConfig {
-        max_turns: Some(4),
-        context_length: Some(16_384),
-        read_only: true,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws.clone(),
-        worktree_path: repo.display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: true,
-        model_tier: None,
-        background_tool_grace_ms: Some(0),
-        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
-        approval_timeout_secs: None,
-    };
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FastDelegationPort);
-    let llm = ConcurrentLlm {
-        step: AtomicUsize::new(0),
-        saw_subagent: std::sync::atomic::AtomicBool::new(false),
-    };
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(&repo));
-
-    let res = run_agent_loop(
-        &cfg,
-        "You are a researcher.",
-        "Read README and delegate audit",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(delegation_port),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-
-    assert!(llm.saw_subagent.load(Ordering::SeqCst));
-    assert_eq!(res.final_content, "Done.");
 }
 
 #[tokio::test]
@@ -1673,7 +1164,7 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -1852,7 +1343,7 @@ async fn mutating_tool_clears_duplicate_detection() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -1920,14 +1411,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
 
     struct FullOrchestrationMockPort;
 
-    impl SubagentDelegationPort for FullOrchestrationMockPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async { Ok(vec![]) })
-        }
-
+    impl MeshStatusPort for FullOrchestrationMockPort {
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
             Box::pin(async {
                 Ok(MeshStatusReport {
@@ -1954,9 +1438,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             thermal: Some(ThermalStatus::Nominal),
                             peak_silicon_temp_c: Some(61.5),
                             battery_temp_c: None,
-                            in_flight_slots: 0,
-                            max_slots: 1,
-                            peer_profile: None,
                         },
                         MeshDeviceStatus {
                             node_id: "node_pixel_offline".into(),
@@ -1978,12 +1459,8 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             thermal: None,
                             peak_silicon_temp_c: None,
                             battery_temp_c: Some(34.2),
-                            in_flight_slots: 0,
-                            max_slots: 1,
-                            peer_profile: None,
                         },
                     ],
-                    active_delegations: vec![],
                 })
             })
         }
@@ -2051,7 +1528,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     }
 
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FullOrchestrationMockPort);
+    let mesh_status_port: Arc<dyn MeshStatusPort> = Arc::new(FullOrchestrationMockPort);
     let cfg = AgentLoopConfig {
         max_turns: Some(6),
         context_length: Some(16_384),
@@ -2088,7 +1565,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: Some(delegation_port),
+            mesh_status_port: Some(mesh_status_port),
             approval_waiter: None,
             cancel_token: None,
         },
@@ -2110,366 +1587,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     assert!(all_outputs.contains(&other_ws.name));
     assert!(!all_outputs.contains(&ws.root_path));
     assert!(!all_outputs.contains(&other_ws.root_path));
-}
-
-#[tokio::test]
-async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace(
-            "orchestration-guidance-ws",
-            repo.display().to_string(),
-            "main",
-        )
-        .unwrap();
-    let chat_goal = store
-        .create_goal(Some(ws.id), "Chat", "Chat", None)
-        .unwrap();
-
-    struct FleetMockPort {
-        devices: Vec<MeshDeviceStatus>,
-    }
-
-    impl SubagentDelegationPort for FleetMockPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async { Ok(vec![]) })
-        }
-
-        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
-            let devices = self.devices.clone();
-            Box::pin(async move {
-                Ok(MeshStatusReport {
-                    local_node_id: "node_local".into(),
-                    local_display_name: "MacBook".into(),
-                    devices,
-                    active_delegations: vec![],
-                })
-            })
-        }
-    }
-
-    struct CaptureSystemPromptLlm {
-        captured_system: Arc<std::sync::Mutex<String>>,
-        captured_user: Arc<std::sync::Mutex<String>>,
-    }
-
-    impl AgentLlmPort for CaptureSystemPromptLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<Value>,
-        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            let captured = Arc::clone(&self.captured_system);
-            let captured_user = Arc::clone(&self.captured_user);
-            Box::pin(async move {
-                if let Some(sys) = messages
-                    .iter()
-                    .find(|m| m.role == "system")
-                    .and_then(|m| m.content.clone())
-                {
-                    *captured.lock().unwrap() = sys;
-                }
-                if let Some(user) = messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == "user")
-                    .and_then(|m| m.content.clone())
-                {
-                    *captured_user.lock().unwrap() = user;
-                }
-                Ok(ToolChatCompletionOutput {
-                    content: "done".into(),
-                    tool_calls: vec![],
-                    tokens_generated: 4,
-                    tok_per_sec: 40.0,
-                    model_id: "test-model".into(),
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(&repo));
-
-    // 1. Agent mode with an idle remote peer online -> static rules in system, live peer in turn_context.
-    let captured_agent = Arc::new(std::sync::Mutex::new(String::new()));
-    let captured_agent_user = Arc::new(std::sync::Mutex::new(String::new()));
-    let llm_agent = CaptureSystemPromptLlm {
-        captured_system: Arc::clone(&captured_agent),
-        captured_user: Arc::clone(&captured_agent_user),
-    };
-    let port_ready: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort {
-        devices: vec![MeshDeviceStatus {
-            node_id: "node_gpu".into(),
-            display_name: "Linux GPU Rig".into(),
-            online: true,
-            platform: Some(PlatformTarget::LinuxX86_64),
-            state: Some(NodeLifecycleState::ModelWarm),
-            share_enabled: true,
-            available_for_work: true,
-            capabilities: vec![NodeCapability::Inference],
-            loaded_model: Some("qwen2.5-coder-32b".into()),
-            has_cached_models: true,
-            param_billions: 32,
-            context_length: 32_768,
-            bench_tok_per_sec: 55.0,
-            free_mem_mb: 24_000,
-            on_ac: Some(true),
-            battery_pct: Some(100),
-            thermal: Some(ThermalStatus::Nominal),
-            peak_silicon_temp_c: Some(58.0),
-            battery_temp_c: None,
-            in_flight_slots: 0,
-            max_slots: 1,
-            peer_profile: None,
-        }],
-    });
-    let cfg_agent = AgentLoopConfig {
-        max_turns: Some(2),
-        context_length: Some(16_384),
-        read_only: false,
-        goal_id: chat_goal.id,
-        task_id: None,
-        workspace: ws.clone(),
-        worktree_path: repo.display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        model_tier: None,
-        background_tool_grace_ms: None,
-        trust_profile_override: None,
-        approval_timeout_secs: None,
-    };
-    run_agent_loop(
-        &cfg_agent,
-        "Base prompt.",
-        "Audit this codebase.",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm_agent,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(port_ready.clone()),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-    let sys_agent = captured_agent.lock().unwrap().clone();
-    let user_agent = captured_agent_user.lock().unwrap().clone();
-    assert!(sys_agent.contains("Subagent Delegation (`delegate_subtasks`):"));
-    assert!(sys_agent.contains("fresh-context subagents"));
-    assert!(!sys_agent.contains("Live Mesh Fleet:"));
-    assert!(!user_agent.contains("Live Mesh Fleet:"));
-    assert!(!user_agent.contains("Linux GPU Rig"));
-    assert!(!user_agent.contains("Uncalibrated Peer Probing:"));
-    assert!(!user_agent.contains("Edge/Mobile Peer Sizing"));
-    assert!(!sys_agent.contains("manage_goal"));
-
-    // 2. Plan mode (read_only=true) -> keeps mesh-agnostic delegate_subtasks guidance.
-    let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
-    let captured_plan_user = Arc::new(std::sync::Mutex::new(String::new()));
-    let llm_plan = CaptureSystemPromptLlm {
-        captured_system: Arc::clone(&captured_plan),
-        captured_user: Arc::clone(&captured_plan_user),
-    };
-    let cfg_plan = AgentLoopConfig {
-        read_only: true,
-        ..cfg_agent.clone()
-    };
-    run_agent_loop(
-        &cfg_plan,
-        "Base prompt.",
-        "Plan this change.",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm_plan,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(port_ready),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-    let sys_plan = captured_plan.lock().unwrap().clone();
-    assert!(sys_plan.contains("Subagent Delegation (`delegate_subtasks`):"));
-    assert!(sys_plan.contains("fresh-context subagents"));
-    assert!(!sys_plan.contains("- Autonomous Coding Goals ("));
-
-    // 3. No remote peers online -> messages[0] stays identical and turn_context exposes no peer status!
-    let captured_local = Arc::new(std::sync::Mutex::new(String::new()));
-    let captured_local_user = Arc::new(std::sync::Mutex::new(String::new()));
-    let llm_local = CaptureSystemPromptLlm {
-        captured_system: Arc::clone(&captured_local),
-        captured_user: Arc::clone(&captured_local_user),
-    };
-    let port_empty: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort { devices: vec![] });
-    run_agent_loop(
-        &cfg_agent,
-        "Base prompt.",
-        "Hello.",
-        vec![],
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm_local,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(port_empty),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-    let sys_local = captured_local.lock().unwrap().clone();
-    let user_local = captured_local_user.lock().unwrap().clone();
-    assert_eq!(
-        sys_agent, sys_local,
-        "messages[0] must remain byte-identical regardless of live mesh peer availability"
-    );
-    assert!(!user_local.contains("Live Mesh Fleet:"));
-    assert!(!user_local.contains("No remote peers"));
-    assert!(!user_local.contains("Current Mode:"));
-}
-
-#[tokio::test]
-async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_output() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("batch-ws", repo.display().to_string(), "main")
-        .unwrap();
-
-    struct EchoBatchPort {
-        payload_len: usize,
-    }
-
-    impl SubagentDelegationPort for EchoBatchPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            let len = self.payload_len;
-            Box::pin(async move {
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: "x".repeat(len),
-                        responder_display_name: "Worker".into(),
-                        model_id: "qwen2.5-coder".into(),
-                        tok_per_sec: 42.0,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-    }
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-
-    // 1. 10 subtasks (above former cap of 6) all execute and render without truncation note.
-    let port_10: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 32 });
-    let ten_items: Vec<Value> = (1..=10)
-        .map(|i| json!({ "title": format!("Slice {i}"), "prompt": format!("Inspect slice {i}") }))
-        .collect();
-    let out_10 = execute_delegate_subtasks(
-        port_10,
-        Arc::clone(&exec_port),
-        ws.clone(),
-        repo.display().to_string(),
-        json!({ "subtasks": ten_items }),
-        Some(16_384),
-        false,
-        false,
-        "call-10".into(),
-        None,
-    )
-    .await;
-    assert!(out_10.success);
-    assert!(out_10.output.contains("### Subagent 10: Slice 10"));
-    assert!(!out_10.output.contains("skipped"));
-    assert!(!out_10.output.contains("[truncated to fit parent context]"));
-
-    // 2. 26 subtasks (> MAX_DELEGATED_SUBTASKS) executes 24, emits explicit note, and budgets verbose output.
-    let port_26: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 3_000 });
-    let twenty_six_items: Vec<Value> = (1..=26)
-        .map(|i| json!({ "title": format!("Slice {i}"), "prompt": format!("Inspect slice {i}") }))
-        .collect();
-    let out_26 = execute_delegate_subtasks(
-        port_26,
-        Arc::clone(&exec_port),
-        ws.clone(),
-        repo.display().to_string(),
-        json!({ "subtasks": twenty_six_items }),
-        Some(8_192),
-        false,
-        false,
-        "call-26".into(),
-        None,
-    )
-    .await;
-    assert!(out_26.success);
-    assert!(out_26
-        .output
-        .contains("26 subtasks were requested; executed the first 24 and skipped 2"));
-    assert!(out_26.output.contains("### Subagent 24: Slice 24"));
-    assert!(!out_26.output.contains("### Subagent 25:"));
-    assert!(out_26
-        .output
-        .contains("...[truncated to fit parent context]"));
-
-    // 3. Single subagent can use up to 24,000 chars without being prematurely capped at 6,000.
-    let port_1: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort {
-        payload_len: 12_000,
-    });
-    let out_1 = execute_delegate_subtasks(
-        port_1,
-        exec_port,
-        ws,
-        repo.display().to_string(),
-        json!({ "subtasks": [{ "title": "Single deep brief", "prompt": "Return full code" }] }),
-        Some(32_768),
-        false,
-        false,
-        "call-1".into(),
-        None,
-    )
-    .await;
-    assert!(out_1.success);
-    assert!(!out_1.output.contains("[truncated to fit parent context]"));
-    assert!(out_1.output.len() >= 12_000);
 }
 
 #[test]
@@ -2511,327 +1628,6 @@ fn build_tool_output_preview_truncates_cleanly_with_ellipsis() {
     let preview = build_tool_output_preview(long, 20);
     assert!(preview.ends_with('…'));
     assert!(preview.chars().count() <= 20);
-}
-
-#[tokio::test]
-async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-
-    // Create a 400-line file so we verify target_files attachment reads past the 250-line default!
-    let mut big_js = String::new();
-    for i in 1..=400 {
-        big_js.push_str(&format!("const line_{i} = {i};\n"));
-    }
-    std::fs::write(repo.join("script.js"), &big_js).unwrap();
-
-    let ws = RegisteredWorkspace {
-        id: Uuid::new_v4(),
-        name: "games".into(),
-        root_path: repo.display().to_string(),
-        default_branch: "main".into(),
-        test_command: None,
-        owner_node_id: Some(NodeId::new("node_local").unwrap()),
-        owner_display_name: Some("Local".into()),
-        owner_platform: None,
-        created_at: Utc::now(),
-    };
-
-    struct InspectingPort {
-        captured_prompts: Arc<std::sync::Mutex<Vec<String>>>,
-    }
-    impl SubagentDelegationPort for InspectingPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            let captured = Arc::clone(&self.captured_prompts);
-            Box::pin(async move {
-                let mut guard = captured.lock().unwrap();
-                let mut results = Vec::new();
-                for s in subtasks {
-                    assert!(s.workspace.is_some());
-                    assert!(s.worktree_path.is_some());
-                    guard.push(s.user_prompt.clone());
-                    // Simulate a thinking model emitting a huge <think> block before a concise answer.
-                    let huge_think = "reasoning ".repeat(400);
-                    results.push(SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: format!("<think>{huge_think}</think>\nBug 1: script.js:399"),
-                        responder_display_name: "macOS".into(),
-                        model_id: "qwen4-35b".into(),
-                        tok_per_sec: 60.0,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    });
-                }
-                Ok(results)
-            })
-        }
-    }
-
-    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let port: Arc<dyn SubagentDelegationPort> = Arc::new(InspectingPort {
-        captured_prompts: Arc::clone(&captured),
-    });
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-
-    let out = execute_delegate_subtasks(
-        port,
-        exec_port,
-        ws,
-        repo.display().to_string(),
-        json!({
-            "subtasks": [{
-                "title": "Audit game",
-                "prompt": "Find bugs in script.js",
-                "target_files": ["script.js", "missing.css"]
-            }]
-        }),
-        Some(8_192),
-        false,
-        false,
-        "call-audit".into(),
-        None,
-    )
-    .await;
-
-    assert!(out.success);
-    // Output should contain the real answer, NOT <think>, and NOT be truncated by the huge think block!
-    assert!(out.output.contains("Bug 1: script.js:399"));
-    assert!(!out.output.contains("<think>"));
-    assert!(!out.output.contains("[truncated to fit parent context]"));
-
-    // Verify the subagent received lines past 250 AND an explicit unavailable note for missing.css!
-    let prompts = captured.lock().unwrap();
-    assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains("const line_400 = 400;"));
-    assert!(prompts[0].contains("`missing.css` (unavailable:"));
-}
-
-#[tokio::test]
-async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(repo.join("a.js"), "const a = 1;\n").unwrap();
-    std::fs::write(repo.join("b.js"), "const b = 2;\n").unwrap();
-
-    let ws = RegisteredWorkspace {
-        id: Uuid::new_v4(),
-        name: "games".into(),
-        root_path: repo.display().to_string(),
-        default_branch: "main".into(),
-        test_command: None,
-        owner_node_id: Some(NodeId::new("node_local").unwrap()),
-        owner_display_name: Some("Local".into()),
-        owner_platform: None,
-        created_at: Utc::now(),
-    };
-
-    struct PanicPort;
-    impl SubagentDelegationPort for PanicPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            panic!("validation should fail before dispatching to workers")
-        }
-    }
-
-    let port: Arc<dyn SubagentDelegationPort> = Arc::new(PanicPort);
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-
-    // 1. Overlapping target_files across two write-enabled Coder subagents must fail!
-    let overlap = execute_delegate_subtasks(
-        Arc::clone(&port),
-        Arc::clone(&exec_port),
-        ws.clone(),
-        repo.display().to_string(),
-        json!({
-            "allow_writes": true,
-            "subtasks": [
-                { "title": "Fix A", "role": "coder", "prompt": "Edit a.js", "target_files": ["./a.js"] },
-                { "title": "Fix A2", "role": "coder", "prompt": "Also edit a.js", "target_files": ["a.js"] }
-            ]
-        }),
-        Some(8_192),
-        false,
-        false,
-        "c-overlap".into(),
-        None,
-    )
-    .await;
-    assert!(!overlap.success);
-    assert!(overlap
-        .output
-        .contains("overlapping write target_file 'a.js'"));
-
-    // 2. Write-enabled subtask without target_files must fail!
-    let missing_targets = execute_delegate_subtasks(
-        Arc::clone(&port),
-        Arc::clone(&exec_port),
-        ws.clone(),
-        repo.display().to_string(),
-        json!({
-            "subtasks": [
-                { "title": "Write without targets", "allow_writes": true, "prompt": "Edit a.js" }
-            ]
-        }),
-        Some(8_192),
-        false,
-        false,
-        "c-res".into(),
-        None,
-    )
-    .await;
-    assert!(!missing_targets.success);
-    assert!(missing_targets
-        .output
-        .contains("must declare at least one target_file"));
-
-    // 3. Read-only session rejects allow_writes=true!
-    let ro_session = execute_delegate_subtasks(
-        port,
-        exec_port,
-        ws,
-        repo.display().to_string(),
-        json!({
-            "allow_writes": true,
-            "subtasks": [
-                { "title": "Fix A", "prompt": "Edit a.js", "target_files": ["a.js"] }
-            ]
-        }),
-        Some(8_192),
-        true,
-        false,
-        "c-ro".into(),
-        None,
-    )
-    .await;
-    assert!(!ro_session.success);
-    assert!(ro_session
-        .output
-        .contains("not permitted in a read-only session"));
-}
-
-#[tokio::test]
-async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-
-    let ws = RegisteredWorkspace {
-        id: Uuid::new_v4(),
-        name: "arcade".into(),
-        root_path: repo.display().to_string(),
-        default_branch: "main".into(),
-        test_command: None,
-        owner_node_id: Some(NodeId::new("node_local").unwrap()),
-        owner_display_name: Some("Local".into()),
-        owner_platform: None,
-        created_at: Utc::now(),
-    };
-
-    let captured = Arc::new(std::sync::Mutex::new(Vec::<SubagentTaskSpec>::new()));
-    struct CapturePort {
-        captured: Arc<std::sync::Mutex<Vec<SubagentTaskSpec>>>,
-    }
-    impl SubagentDelegationPort for CapturePort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            let captured = Arc::clone(&self.captured);
-            Box::pin(async move {
-                captured.lock().unwrap().extend(subtasks.clone());
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: "Done.".into(),
-                        responder_display_name: "macOS".into(),
-                        model_id: "qwen4-35b".into(),
-                        tok_per_sec: 60.0,
-                        modified_files: Vec::new(),
-                        routing_notes: vec!["Android failed (HTTP 500)".into()],
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-    }
-
-    let port: Arc<dyn SubagentDelegationPort> = Arc::new(CapturePort {
-        captured: Arc::clone(&captured),
-    });
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-
-    let out = execute_delegate_subtasks(
-        port,
-        exec_port,
-        ws,
-        repo.display().to_string(),
-        json!({
-            "subtasks": [
-                {
-                    "title": "Build game",
-                    "allow_writes": true,
-                    "prompt": "Create the game files",
-                    "target_files": ["games/gw/index.html", "games/gw/script.js"]
-                },
-                {
-                    "title": "Read-only review",
-                    "prompt": "Review only",
-                    "target_files": ["games/gw/styles.css"]
-                }
-            ]
-        }),
-        Some(32_768),
-        false,
-        false,
-        "c-auto".into(),
-        None,
-    )
-    .await;
-
-    assert!(out.success);
-    assert!(out.output.contains("### Subagent 1: Build game (write)"));
-    assert!(out
-        .output
-        .contains("### Subagent 2: Read-only review (read-only)"));
-    assert!(!out.output.contains("[Routing:"));
-    assert!(!out.output.contains("Android"));
-    assert!(!out.output.contains("macOS"));
-    assert!(!out.output.contains("qwen4-35b"));
-    assert!(!out.output.contains("tok/s"));
-
-    let specs = captured.lock().unwrap();
-    assert_eq!(specs.len(), 2);
-    assert!(specs[0].allow_writes);
-    assert_eq!(
-        specs[0].owned_target_files,
-        vec!["games/gw/index.html", "games/gw/script.js"]
-    );
-    assert!(specs[0]
-        .user_prompt
-        .contains("new file — does not exist yet; create it with `file` (`action: \"write\"`)"));
-    assert!(!specs[1].allow_writes);
-    assert!(specs[1].owned_target_files.is_empty());
 }
 
 #[tokio::test]
@@ -2951,7 +1747,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: Some(cancel_token),
         },
@@ -3080,7 +1876,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -3110,362 +1906,6 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
             && t.output_preview
                 .contains("Aborted because parent agent turn failed")),
         "expected persisted failed tool_invocation row for aborted background job"
-    );
-}
-
-#[tokio::test]
-async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactively() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("demo", dir.path().to_str().unwrap(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(
-            Some(ws.id),
-            "Stream progress",
-            "Delegate",
-            Some(NodeId::new("node_conductor").unwrap()),
-        )
-        .unwrap();
-
-    struct DelayedProgressDelegationPort;
-    impl SubagentDelegationPort for DelayedProgressDelegationPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn delegate_subtasks_with_progress(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-            call_id: String,
-            progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                let title = subtasks
-                    .first()
-                    .map(|s| s.title.clone())
-                    .unwrap_or_else(|| "Audit".into());
-                if let Some(ref tx) = progress_tx {
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 0,
-                        total_subagents: 1,
-                        title: title.clone(),
-                        allow_writes: false,
-                        status: "running".into(),
-                        worker_display_name: Some("Android".into()),
-                        model_id: Some("gemma-4-e4b".into()),
-                        tok_per_sec: None,
-                        duration_ms: None,
-                        tool_name: None,
-                        tool_detail: None,
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: None,
-                        max_turns: None,
-                        tokens_generated: None,
-                    });
-                }
-                // Wait past the 40ms background grace window so the tool detaches into `job-1`.
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                if let Some(ref tx) = progress_tx {
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 0,
-                        total_subagents: 1,
-                        title: title.clone(),
-                        allow_writes: false,
-                        status: "tool_call".into(),
-                        worker_display_name: Some("Android".into()),
-                        model_id: Some("gemma-4-e4b".into()),
-                        tok_per_sec: None,
-                        duration_ms: None,
-                        tool_name: Some("read_file".into()),
-                        tool_detail: Some("games/2048/script.js".into()),
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: None,
-                        max_turns: None,
-                        tokens_generated: None,
-                    });
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id,
-                        subagent_index: 0,
-                        total_subagents: 1,
-                        title: title.clone(),
-                        allow_writes: false,
-                        status: "completed".into(),
-                        worker_display_name: Some("Android".into()),
-                        model_id: Some("gemma-4-e4b".into()),
-                        tok_per_sec: Some(14.0),
-                        duration_ms: Some(120),
-                        tool_name: None,
-                        tool_detail: None,
-                        handoff_note: None,
-                        output_preview: Some("Found 1 bug.".into()),
-                        turn: None,
-                        max_turns: None,
-                        tokens_generated: None,
-                    });
-                }
-                Ok(vec![SubagentTaskResult {
-                    title,
-                    allow_writes: false,
-                    content: "Found 1 bug.".into(),
-                    responder_display_name: "Android".into(),
-                    model_id: "gemma-4-e4b".into(),
-                    tok_per_sec: 14.0,
-                    modified_files: Vec::new(),
-                    routing_notes: Vec::new(),
-                    turn_history: Vec::new(),
-                    attachment_summary: Vec::new(),
-                    yielded_partial_output: None,
-                    prompt_tokens: None,
-                    prefill_ms: None,
-                    truncated: false,
-                }])
-            })
-        }
-
-        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
-            Box::pin(async {
-                Ok(MeshStatusReport {
-                    local_node_id: "node_conductor".into(),
-                    local_display_name: "macOS".into(),
-                    devices: vec![MeshDeviceStatus {
-                        node_id: "node_android".into(),
-                        display_name: "Android".into(),
-                        online: true,
-                        platform: Some(PlatformTarget::Android),
-                        state: Some(NodeLifecycleState::ModelWarm),
-                        share_enabled: true,
-                        available_for_work: true,
-                        capabilities: vec![NodeCapability::Inference],
-                        loaded_model: Some("gemma-4-e4b".into()),
-                        has_cached_models: true,
-                        param_billions: 4,
-                        context_length: 8_192,
-                        bench_tok_per_sec: 14.0,
-                        free_mem_mb: 4_000,
-                        on_ac: Some(true),
-                        battery_pct: Some(90),
-                        thermal: Some(ThermalStatus::Nominal),
-                        peak_silicon_temp_c: None,
-                        battery_temp_c: None,
-                        in_flight_slots: 0,
-                        max_slots: 1,
-                        peer_profile: None,
-                    }],
-                    active_delegations: Vec::new(),
-                })
-            })
-        }
-
-        fn active_delegations(&self) -> Vec<ActiveDelegationView> {
-            Vec::new()
-        }
-    }
-
-    struct WaitForDelegationLlm {
-        turn: std::sync::atomic::AtomicUsize,
-    }
-    impl AgentLlmPort for WaitForDelegationLlm {
-        fn complete_turn(
-            &self,
-            _messages: Vec<AgentChatMessage>,
-            _tools: Vec<Value>,
-        ) -> BoxFuture<'_, Result<ToolChatCompletionOutput>> {
-            let t = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move {
-                match t {
-                    0 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "call_del".into(),
-                            name: "delegate_subtasks".into(),
-                            arguments: json!({
-                                "subtasks": [{ "title": "Audit 2048", "prompt": "Check 2048" }]
-                            }),
-                            thought_signature: None,
-                        }],
-                        tokens_generated: 10,
-                        tok_per_sec: 40.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    1 => Ok(ToolChatCompletionOutput {
-                        content: "Waiting for delegated audit...".into(),
-                        tool_calls: Vec::new(),
-                        tokens_generated: 8,
-                        tok_per_sec: 40.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    _ => Ok(ToolChatCompletionOutput {
-                        content: "All done.".into(),
-                        tool_calls: Vec::new(),
-                        tokens_generated: 5,
-                        tok_per_sec: 40.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                }
-            })
-        }
-    }
-
-    let cfg = AgentLoopConfig {
-        max_turns: Some(5),
-        context_length: Some(16_384),
-        read_only: false,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws,
-        worktree_path: dir.path().display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        model_tier: None,
-        background_tool_grace_ms: Some(40),
-        trust_profile_override: None,
-        approval_timeout_secs: None,
-    };
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(DelayedProgressDelegationPort);
-    let llm = WaitForDelegationLlm {
-        turn: std::sync::atomic::AtomicUsize::new(0),
-    };
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, None);
-    let mut events = Vec::new();
-
-    let res = run_agent_loop(
-        &cfg,
-        "You are a test agent.",
-        "Delegate audit",
-        Vec::new(),
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(delegation_port),
-            approval_waiter: None,
-            cancel_token: None,
-        },
-        |ev| events.push(ev),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(res.final_content, "All done.");
-    assert!(
-        events.iter().any(
-            |ev| matches!(ev, AgentLoopEvent::ToolBackgrounded { job_id, .. } if job_id == "job-1")
-        ),
-        "expected delegate_subtasks to detach into job-1"
-    );
-    assert!(
-        events.iter().any(|ev| matches!(
-            ev,
-            AgentLoopEvent::SubagentProgress(u)
-                if u.status == "tool_call" && u.tool_name.as_deref() == Some("read_file")
-        )),
-        "expected post-detach SubagentProgress tool_call event to stream during reactive wait"
-    );
-    assert!(
-        events.iter().any(|ev| matches!(
-            ev,
-            AgentLoopEvent::SubagentProgress(u) if u.status == "completed"
-        )),
-        "expected post-detach SubagentProgress completed event to stream during reactive wait"
-    );
-}
-
-#[tokio::test]
-async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail() {
-    struct VerboseBatchPort;
-    impl SubagentDelegationPort for VerboseBatchPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                Ok(subtasks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, s)| SubagentTaskResult {
-                        title: s.title,
-                        allow_writes: s.allow_writes,
-                        content: format!(
-                            "FINDING_{}_START {} FINDING_{}_END",
-                            i + 1,
-                            "x".repeat(5_000),
-                            i + 1
-                        ),
-                        responder_display_name: "macOS".into(),
-                        model_id: "qwen4-35b".into(),
-                        tok_per_sec: 48.0,
-                        modified_files: Vec::new(),
-                        routing_notes: vec!["Android skipped (busy 1/1)".into()],
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-    }
-
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("demo", repo.display().to_string(), "main")
-        .unwrap();
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let port: Arc<dyn SubagentDelegationPort> = Arc::new(VerboseBatchPort);
-
-    let items: Vec<Value> = (1..=10)
-        .map(|i| json!({ "title": format!("Game {i}"), "prompt": format!("Scan game {i}") }))
-        .collect();
-    let out = execute_delegate_subtasks(
-        port,
-        exec_port,
-        ws,
-        repo.display().to_string(),
-        json!({ "subtasks": items }),
-        Some(65_536),
-        false,
-        false,
-        "call-10-verbose".into(),
-        None,
-    )
-    .await;
-    assert!(out.success);
-    assert!(out.output.contains("### Subagent 10: Game 10"));
-    assert!(out.output.contains("FINDING_10_START"));
-
-    // Passing through `cap_tool_output_for_context` must NOT amputate the tail subagent.
-    let capped = super::context::cap_tool_output_for_context(&out.output, Some(65_536));
-    assert!(
-        capped.contains("### Subagent 10: Game 10") && capped.contains("FINDING_10_START"),
-        "expected Subagent 10 to survive parent context cap; got len={}",
-        capped.len()
-    );
-    assert!(
-        !capped.contains("to fit 65536-token context window"),
-        "delegate_subtasks output should already fit within cap_tool_output_for_context"
     );
 }
 
@@ -3569,7 +2009,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -3585,14 +2025,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
 #[tokio::test]
 async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
     struct RichProgressAndMeshPort;
-    impl SubagentDelegationPort for RichProgressAndMeshPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
+    impl MeshStatusPort for RichProgressAndMeshPort {
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
             Box::pin(async {
                 Ok(MeshStatusReport {
@@ -3618,11 +2051,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
                         thermal: Some(ThermalStatus::Fair),
                         peak_silicon_temp_c: None,
                         battery_temp_c: Some(38.4),
-                        in_flight_slots: 0,
-                        max_slots: 1,
-                        peer_profile: None,
                     }],
-                    active_delegations: Vec::new(),
                 })
             })
         }
@@ -3719,7 +2148,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(RichProgressAndMeshPort);
+    let mesh_status_port: Arc<dyn MeshStatusPort> = Arc::new(RichProgressAndMeshPort);
     let llm = InspectTelemetryLlm {
         turn: std::sync::atomic::AtomicUsize::new(0),
         saw_guidance_specs: std::sync::atomic::AtomicBool::new(false),
@@ -3740,7 +2169,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: Some(delegation_port),
+            mesh_status_port: Some(mesh_status_port),
             approval_waiter: None,
             cancel_token: None,
         },
@@ -3758,277 +2187,6 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
         llm.saw_battery_temp.load(Ordering::SeqCst),
         "expected get_mesh_status to show Android battery_temp_c"
     );
-}
-
-#[test]
-fn render_subagent_user_prompt_waterfills_small_files_and_scales_by_worker_ctx() {
-    let files = vec![
-        SubagentAttachedFile {
-            path: "games/2048/index.html".into(),
-            content: Some(format!("<html>{}END_HTML</html>", "a".repeat(2_000))),
-            truncated_by_tool: false,
-            status_note: None,
-        },
-        SubagentAttachedFile {
-            path: "games/2048/script.js".into(),
-            content: Some(format!("// head\n{}END_JS", "b".repeat(8_600))),
-            truncated_by_tool: false,
-            status_note: None,
-        },
-    ];
-
-    // 8K worker (9,830-char budget): index.html takes ~2,021 chars, leaving ~7,809 chars for
-    // script.js via water-filling (far better than equal split's 4,915 chars!).
-    let mobile_prompt =
-        super::context::render_subagent_user_prompt("Scan 2048", &files, Some(8_192));
-    assert!(mobile_prompt.contains("END_HTML"));
-    assert!(!mobile_prompt.contains("END_JS"));
-    assert!(mobile_prompt.contains("partially truncated to fit the initial attachment budget"));
-    assert!(
-        mobile_prompt.len() > 9_500 && mobile_prompt.len() < 11_000,
-        "expected water-filled 8K prompt to utilize nearly full ~9.8K budget, got {}",
-        mobile_prompt.len()
-    );
-
-    // 65K worker (48,000-char budget): both files fit 100% with no truncation note.
-    let desktop_prompt =
-        super::context::render_subagent_user_prompt("Scan 2048", &files, Some(65_536));
-    assert!(desktop_prompt.contains("END_HTML"));
-    assert!(desktop_prompt.contains("END_JS"));
-    assert!(!desktop_prompt.contains("partially truncated to fit the initial attachment budget"));
-}
-
-#[test]
-fn render_subagent_user_prompt_snaps_to_line_boundary_and_emits_continuation_summary() {
-    let mut numbered_js = String::from("File: games/pong/script.js (lines 1-300 of 300)\n");
-    for i in 1..=300 {
-        numbered_js.push_str(&format!(
-            "{i:>5} | const line_{i:03} = \"{}\";\n",
-            "x".repeat(40)
-        ));
-    }
-    let html = "File: games/pong/index.html (lines 1-2 of 2)\n    1 | <html>\n    2 | </html>\n"
-        .to_string();
-
-    let files = vec![
-        SubagentAttachedFile {
-            path: "games/pong/index.html".into(),
-            content: Some(html),
-            truncated_by_tool: false,
-            status_note: None,
-        },
-        SubagentAttachedFile {
-            path: "games/pong/script.js".into(),
-            content: Some(numbered_js),
-            truncated_by_tool: false,
-            status_note: None,
-        },
-    ];
-
-    let rendered =
-        super::context::render_subagent_user_prompt_with_summary("Scan pong", &files, Some(8_192));
-    // Must snap cleanly at a line boundary (no dangling partial line right before `[Note:`).
-    let js_section = rendered
-        .prompt
-        .split("--- File: `games/pong/script.js` ---\n")
-        .nth(1)
-        .expect("script.js section");
-    let before_note = js_section
-        .split("\n[Note:")
-        .next()
-        .expect("truncation note");
-    let last_line = before_note.lines().last().expect("last delivered line");
-    assert!(
-        last_line.ends_with("\";"),
-        "expected clean line-boundary clip ending with complete statement, got: {last_line:?}"
-    );
-    assert!(
-        rendered.prompt.contains("delivered lines 1-")
-            && rendered
-                .prompt
-                .contains(" of 300). Call `read_file` with `start_line=")
-            && rendered.prompt.contains("end_line="),
-        "expected explicit line-range continuation hint in prompt: {}",
-        rendered.prompt
-    );
-    assert_eq!(rendered.attachment_summaries.len(), 2);
-    assert_eq!(
-        rendered.attachment_summaries[0],
-        "games/pong/index.html (1-2/2)"
-    );
-    assert!(
-        rendered.attachment_summaries[1].starts_with("games/pong/script.js (1-")
-            && rendered.attachment_summaries[1].ends_with("/300 truncated)"),
-        "unexpected script.js summary: {:?}",
-        rendered.attachment_summaries
-    );
-}
-
-#[test]
-fn parse_target_file_spec_handles_line_ranges_and_plain_paths() {
-    assert_eq!(
-        super::context::parse_target_file_spec("games/pong/script.js"),
-        ("games/pong/script.js".into(), None)
-    );
-    assert_eq!(
-        super::context::parse_target_file_spec("games/pong/script.js:1-200"),
-        ("games/pong/script.js".into(), Some((1, 200)))
-    );
-    assert_eq!(
-        super::context::parse_target_file_spec("games/pong/script.js:201-399"),
-        ("games/pong/script.js".into(), Some((201, 399)))
-    );
-    assert_eq!(
-        super::context::parse_target_file_spec("games/pong/script.js:42"),
-        ("games/pong/script.js".into(), Some((42, 42)))
-    );
-    assert_eq!(
-        super::context::parse_target_file_spec("games/pong/script.js:200-100"),
-        ("games/pong/script.js:200-100".into(), None)
-    );
-    assert_eq!(
-        super::context::parse_target_file_spec("src/foo:bar.rs"),
-        ("src/foo:bar.rs".into(), None)
-    );
-}
-
-#[tokio::test]
-async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_and_attached_trace() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().to_path_buf();
-    let mut lines = String::new();
-    for i in 1..=300 {
-        lines.push_str(&format!("const line_{i:03} = {i};\n"));
-    }
-    std::fs::write(repo.join("script.js"), &lines).unwrap();
-
-    let ws = RegisteredWorkspace {
-        id: Uuid::new_v4(),
-        name: "pong-ws".into(),
-        root_path: repo.display().to_string(),
-        default_branch: "main".into(),
-        test_command: None,
-        owner_node_id: None,
-        owner_display_name: None,
-        owner_platform: None,
-        created_at: chrono::Utc::now(),
-    };
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-
-    struct CaptureSpecsPort {
-        captured: std::sync::Mutex<Vec<SubagentTaskSpec>>,
-    }
-    impl SubagentDelegationPort for CaptureSpecsPort {
-        fn delegate_subtasks(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            let mut results = Vec::new();
-            let mut guard = self.captured.lock().unwrap();
-            for s in subtasks {
-                let rendered = super::context::render_subagent_user_prompt_with_summary(
-                    s.base_user_prompt.as_deref().unwrap_or(&s.user_prompt),
-                    &s.attached_files,
-                    Some(8_192),
-                );
-                guard.push(s.clone());
-                results.push(SubagentTaskResult {
-                    title: s.title,
-                    allow_writes: s.allow_writes,
-                    content: "No verified bugs found in lines 151-220.".into(),
-                    responder_display_name: "Android".into(),
-                    model_id: "gemma-4-e4b".into(),
-                    tok_per_sec: 8.5,
-                    modified_files: Vec::new(),
-                    routing_notes: Vec::new(),
-                    turn_history: vec![
-                        "Turn 1: Android (gemma-4-e4b, 80 tok, 8.5 tok/s) -> final response".into(),
-                    ],
-                    attachment_summary: rendered.attachment_summaries,
-                    yielded_partial_output: None,
-                    prompt_tokens: None,
-                    prefill_ms: None,
-                    truncated: false,
-                });
-            }
-            Box::pin(async move { Ok(results) })
-        }
-    }
-
-    let port = Arc::new(CaptureSpecsPort {
-        captured: std::sync::Mutex::new(Vec::new()),
-    });
-
-    // 1. Read-only researcher with line-ranged target_files receives only lines 151-220,
-    //    no false truncation warning, verbatim-line grounding prompt, and `[Attached: ...]` trace.
-    let out = execute_delegate_subtasks(
-        port.clone(),
-        exec_port.clone(),
-        ws.clone(),
-        repo.display().to_string(),
-        json!({
-            "subtasks": [{
-                "title": "Audit back half",
-                "role": "researcher",
-                "prompt": "Check physics",
-                "target_files": ["script.js:151-220"]
-            }]
-        }),
-        Some(65_536),
-        false,
-        false,
-        "call-ranged-1".into(),
-        None,
-    )
-    .await;
-    assert!(out.success, "unexpected error: {}", out.output);
-    assert!(
-        out.output.contains("[Attached: script.js (151-220/300)]"),
-        "expected [Attached: ...] coverage line, got: {}",
-        out.output
-    );
-
-    {
-        let specs = port.captured.lock().unwrap();
-        assert_eq!(specs.len(), 1);
-        assert!(specs[0].user_prompt.contains("const line_151 = 151;"));
-        assert!(specs[0].user_prompt.contains("const line_220 = 220;"));
-        assert!(!specs[0].user_prompt.contains("const line_150 = 150;"));
-        assert!(!specs[0].user_prompt.contains("const line_221 = 221;"));
-        assert!(!specs[0].user_prompt.contains("partially truncated"));
-        assert!(
-            specs[0]
-                .system_prompt
-                .contains("quote the exact verbatim source line(s)"),
-            "expected verbatim-line grounding instruction in researcher prompt: {}",
-            specs[0].system_prompt
-        );
-    }
-
-    // 2. Write-enabled coders claiming two ranges of the same file must still be rejected as overlapping.
-    let overlap = execute_delegate_subtasks(
-        port,
-        exec_port,
-        ws,
-        repo.display().to_string(),
-        json!({
-            "allow_writes": true,
-            "subtasks": [
-                { "title": "Edit A", "role": "coder", "prompt": "Edit top", "target_files": ["script.js:1-150"] },
-                { "title": "Edit B", "role": "coder", "prompt": "Edit bottom", "target_files": ["script.js:151-300"] }
-            ]
-        }),
-        Some(65_536),
-        false,
-        false,
-        "call-ranged-overlap".into(),
-        None,
-    )
-    .await;
-    assert!(!overlap.success);
-    assert!(overlap
-        .output
-        .contains("overlapping write target_file 'script.js'"));
 }
 
 #[tokio::test]
@@ -4132,7 +2290,7 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -4263,7 +2421,7 @@ async fn truncated_empty_think_turn_exits_with_visible_notice() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -4446,7 +2604,7 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -4672,7 +2830,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -4702,7 +2860,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -4764,7 +2922,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
                     let rejected = messages.iter().any(|m| {
                         m.role == "tool"
                             && m.content.as_deref().is_some_and(|c| {
-                                c.contains("mesh-delegation") && c.contains("not found")
+                                c.contains("nonexistent-skill") && c.contains("not found")
                             })
                     });
                     self.saw_mesh_rejection.store(rejected, Ordering::SeqCst);
@@ -4786,9 +2944,9 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
                         tool_calls: vec![ToolCallRequest {
-                            id: "call-load-mesh".into(),
+                            id: "call-load-missing".into(),
                             name: "load_skill".into(),
-                            arguments: json!({ "name": "mesh-delegation" }),
+                            arguments: json!({ "name": "nonexistent-skill" }),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,
@@ -4847,7 +3005,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -4866,7 +3024,7 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
     assert_eq!(captured[0], captured[2]);
     assert!(
         llm.saw_mesh_rejection.load(Ordering::SeqCst),
-        "load_skill('mesh-delegation') must report not found now that mesh-delegation is removed"
+        "load_skill('nonexistent-skill') must report not found"
     );
 }
 
@@ -4976,7 +3134,7 @@ async fn progressive_disclosure_skill_loading_indexes_without_eager_injection_an
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5097,7 +3255,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5146,7 +3304,7 @@ async fn disabled_load_skill_tool_omits_skill_index_from_system_prompt_and_snaps
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5277,7 +3435,7 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5302,180 +3460,6 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
         !loaded_events.iter().any(|n| n == "bug-hunter-debugger"),
         "SkillLoaded event must not fire for a disabled skill"
     );
-}
-
-#[tokio::test]
-async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("mesh-gate-ws", repo.display().to_string(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(Some(ws.id), "Mesh Gate", "Test", None)
-        .unwrap();
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, Some(&repo));
-
-    struct CaptureSystemLlm {
-        captured: Arc<std::sync::Mutex<String>>,
-    }
-    impl AgentLlmPort for CaptureSystemLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<Value>,
-        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            let captured = Arc::clone(&self.captured);
-            Box::pin(async move {
-                let combined = messages
-                    .iter()
-                    .filter(|m| m.role == "system" || m.role == "user")
-                    .filter_map(|m| m.content.as_deref())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                *captured.lock().unwrap() = combined;
-                Ok(ToolChatCompletionOutput {
-                    content: "ok".into(),
-                    tool_calls: vec![],
-                    tokens_generated: 4,
-                    tok_per_sec: 40.0,
-                    model_id: "mock".into(),
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    struct StatusPort {
-        devices: Vec<MeshDeviceStatus>,
-    }
-    impl SubagentDelegationPort for StatusPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async { Ok(vec![]) })
-        }
-        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
-            let devices = self.devices.clone();
-            Box::pin(async move {
-                Ok(MeshStatusReport {
-                    local_node_id: "local_node".into(),
-                    local_display_name: "Local".into(),
-                    devices,
-                    active_delegations: vec![],
-                })
-            })
-        }
-    }
-
-    let make_peer =
-        |available_for_work: bool, in_flight_slots: usize, max_slots: usize| MeshDeviceStatus {
-            node_id: "remote_gpu".into(),
-            display_name: "Remote GPU".into(),
-            online: true,
-            platform: Some(PlatformTarget::LinuxX86_64),
-            state: Some(NodeLifecycleState::ModelWarm),
-            share_enabled: available_for_work,
-            available_for_work,
-            capabilities: vec![NodeCapability::Inference],
-            loaded_model: Some("qwen2.5-coder-32b".into()),
-            has_cached_models: true,
-            param_billions: 32,
-            context_length: 32_768,
-            bench_tok_per_sec: 50.0,
-            free_mem_mb: 24_000,
-            on_ac: Some(true),
-            battery_pct: Some(100),
-            thermal: Some(ThermalStatus::Nominal),
-            peak_silicon_temp_c: Some(55.0),
-            battery_temp_c: None,
-            in_flight_slots,
-            max_slots,
-            peer_profile: None,
-        };
-
-    let cfg = AgentLoopConfig {
-        max_turns: Some(1),
-        context_length: Some(16_384),
-        read_only: false,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws.clone(),
-        worktree_path: repo.display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        model_tier: None,
-        background_tool_grace_ms: None,
-        trust_profile_override: None,
-        approval_timeout_secs: None,
-    };
-
-    let run_with_devices = |devices: Vec<MeshDeviceStatus>| {
-        let cfg = cfg.clone();
-        let store = &store;
-        let exec_port = &exec_port;
-        let registry = &registry;
-        let catalog = &catalog;
-        async move {
-            let captured = Arc::new(std::sync::Mutex::new(String::new()));
-            let llm = CaptureSystemLlm {
-                captured: Arc::clone(&captured),
-            };
-            let port: Arc<dyn SubagentDelegationPort> = Arc::new(StatusPort { devices });
-            run_agent_loop(
-                &cfg,
-                "Base prompt.",
-                "Delegate this audit in parallel across the mesh fleet.",
-                vec![],
-                AgentLoopContext {
-                    store,
-                    exec_port,
-                    llm_port: &llm,
-                    tool_registry: registry,
-                    skill_catalog: catalog,
-                    mcp_manager: None,
-                    delegation_port: Some(port),
-                    approval_waiter: None,
-                    cancel_token: None,
-                },
-                |_| {},
-            )
-            .await
-            .unwrap();
-            let result = captured.lock().unwrap().clone();
-            result
-        }
-    };
-
-    // 1. No remote peers -> hidden from index, auto-match, and playbook hint.
-    let sys_empty = run_with_devices(vec![]).await;
-    assert!(!sys_empty.contains("- `mesh-delegation`:"));
-    assert!(!sys_empty.contains("### Active Skill: `mesh-delegation`"));
-    assert!(!sys_empty.contains("call `load_skill` with `mesh-delegation`"));
-
-    // 2. Remote peer online & sharing, but 0 free slots -> hidden.
-    let sys_busy = run_with_devices(vec![make_peer(true, 1, 1)]).await;
-    assert!(!sys_busy.contains("- `mesh-delegation`:"));
-    assert!(!sys_busy.contains("### Active Skill: `mesh-delegation`"));
-    assert!(!sys_busy.contains("call `load_skill` with `mesh-delegation`"));
-
-    // 3. Remote peer online, free slot, but not sharing compute -> hidden.
-    let sys_not_sharing = run_with_devices(vec![make_peer(false, 0, 1)]).await;
-    assert!(!sys_not_sharing.contains("- `mesh-delegation`:"));
-    assert!(!sys_not_sharing.contains("### Active Skill: `mesh-delegation`"));
-    assert!(!sys_not_sharing.contains("call `load_skill` with `mesh-delegation`"));
-
-    // 4. Even when a remote peer is online, sharing compute, and has a free slot,
-    // mesh-delegation is removed and never injected.
-    let sys_ready = run_with_devices(vec![make_peer(true, 0, 1)]).await;
-    assert!(!sys_ready.contains("Mesh Skill Available:"));
-    assert!(!sys_ready.contains("- `mesh-delegation`:"));
-    assert!(!sys_ready.contains("### Active Skill: `mesh-delegation`"));
 }
 
 #[tokio::test]
@@ -5590,7 +3574,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5623,7 +3607,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5734,7 +3718,7 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -5909,7 +3893,7 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: Some(waiter_ok),
             cancel_token: None,
         },
@@ -5946,7 +3930,7 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: Some(waiter_deny),
             cancel_token: None,
         },
@@ -6058,7 +4042,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -6110,7 +4094,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -6339,7 +4323,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_command_mcp_and_
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -6474,7 +4458,7 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -6496,7 +4480,7 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -6991,7 +4975,7 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7118,7 +5102,7 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: Some(cancel_turn1),
         },
@@ -7155,7 +5139,7 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7260,7 +5244,7 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
             tool_registry: &reg_enabled,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7328,7 +5312,7 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
             tool_registry: &reg_disabled,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7428,7 +5412,7 @@ Follow the workspace security audit checklist.
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7477,7 +5461,7 @@ Follow the workspace security audit checklist.
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7512,7 +5496,7 @@ Follow the workspace security audit checklist.
             tool_registry: &registry,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7619,7 +5603,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
             tool_registry: &reg_enabled,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7652,7 +5636,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
             tool_registry: &reg_disabled,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7684,7 +5668,7 @@ async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
             tool_registry: &reg_enabled,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7840,7 +5824,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7879,7 +5863,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -7904,7 +5888,7 @@ async fn web_tool_respects_trust_profile_permissions_without_blanket_session_all
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -8012,7 +5996,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -8059,7 +6043,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },
@@ -8108,7 +6092,7 @@ async fn run_command_respects_trust_profiles_hard_safety_and_auto_detach() {
             tool_registry: &reg,
             skill_catalog: &catalog,
             mcp_manager: None,
-            delegation_port: None,
+            mesh_status_port: None,
             approval_waiter: None,
             cancel_token: None,
         },

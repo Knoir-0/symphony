@@ -130,7 +130,7 @@ pub enum GitUndoOutcome {
     },
 }
 
-/// Returns a per-store mutex so concurrent goals, automations, or subagents sharing the same
+/// Returns a per-store mutex so concurrent goals or automations sharing the same
 /// workspace serialize all internal Git index/commit operations cleanly without `index.lock` races.
 fn store_mutex(store_git_dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -1641,10 +1641,10 @@ mod tests {
         // Turn 1 baseline
         sync_turn_baseline(&store_dir, &workspace).unwrap();
 
-        // Subagent 1 edits games/auth.rs, creates pairing.rs, and creates a gitignored file.
+        // Agent turn 1 edits games/auth.rs, creates pairing.rs, and creates a gitignored file.
         std::fs::write(
             workspace.join("games/auth.rs"),
-            "fn check() -> bool {\n    true // subagent 1\n}\n",
+            "fn check() -> bool {\n    true // turn 1\n}\n",
         )
         .unwrap();
         std::fs::write(
@@ -1666,8 +1666,8 @@ mod tests {
                 checkpoint_id: cp1_id,
                 goal_id: Uuid::now_v7(),
                 run_id: None,
-                agent_role: "subagent".into(),
-                agent_label: "Subagent · Auth".into(),
+                agent_role: "conductor".into(),
+                agent_label: "Main Agent · Auth".into(),
                 summary: "Update auth, pairing, and gitignored file".into(),
                 modified_files: vec![
                     "games/auth.rs".into(),
@@ -1726,7 +1726,7 @@ mod tests {
                 parent_sha: cp1.parent_sha.clone(),
                 file_paths: None,
             }],
-            "[symphony] Revert Subagent · Auth",
+            "[symphony] Revert Main Agent · Auth",
         )
         .unwrap();
         match outcome {
@@ -1913,8 +1913,8 @@ mod tests {
                         checkpoint_id: Uuid::now_v7(),
                         goal_id: Uuid::now_v7(),
                         run_id: None,
-                        agent_role: "subagent".into(),
-                        agent_label: format!("Subagent {idx}"),
+                        agent_role: "conductor".into(),
+                        agent_label: format!("Turn {idx}"),
                         summary: format!("Write {fname}"),
                         modified_files: vec![fname],
                     },
