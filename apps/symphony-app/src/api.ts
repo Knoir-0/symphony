@@ -10,3 +10,4 @@ export * from "./api/skills";
 export * from "./api/automations";
 export * from "./api/checkpoints";
 export * from "./api/logs";
+export * from "./api/notifications";

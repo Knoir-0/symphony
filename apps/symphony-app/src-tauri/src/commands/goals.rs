@@ -158,9 +158,23 @@ pub async fn answer_goal_questions(
 ) -> Result<Vec<GoalQuestion>, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.answer_goal_questions(parsed, &answers)
+    let answered = mesh
+        .answer_goal_questions(parsed, &answers)
         .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
+        .map_err(|e| log_cmd_err("symphony_app::goals", e))?;
+    let mut keys: Vec<String> = answered
+        .iter()
+        .map(|q| crate::notifications::question_notification_key(q.batch_id))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    if let Some(coord) = state.notifications() {
+        for key in &keys {
+            coord.withdraw_local(key);
+        }
+    }
+    mesh.broadcast_notification_dismiss(keys).await;
+    Ok(answered)
 }
 
 #[tauri::command]
@@ -170,9 +184,27 @@ pub async fn dismiss_goal_questions(
 ) -> Result<usize, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.dismiss_goal_questions(parsed)
+    let mut keys: Vec<String> = mesh
+        .list_goal_questions(parsed)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|q| crate::notifications::question_notification_key(q.batch_id))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    let count = mesh
+        .dismiss_goal_questions(parsed)
         .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
+        .map_err(|e| log_cmd_err("symphony_app::goals", e))?;
+    if count > 0 {
+        if let Some(coord) = state.notifications() {
+            for key in &keys {
+                coord.withdraw_local(key);
+            }
+        }
+        mesh.broadcast_notification_dismiss(keys).await;
+    }
+    Ok(count)
 }
 
 #[tauri::command]
@@ -247,9 +279,16 @@ pub async fn resolve_permission_approval(
     let parsed =
         Uuid::parse_str(&approval_id).map_err(|e| format!("invalid approval UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.resolve_permission_approval(parsed, status)
+    let resolved = mesh
+        .resolve_permission_approval(parsed, status)
         .await
-        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))?;
+    let key = crate::notifications::approval_notification_key(parsed);
+    if let Some(coord) = state.notifications() {
+        coord.withdraw_local(&key);
+    }
+    mesh.broadcast_notification_dismiss(vec![key]).await;
+    Ok(resolved)
 }
 
 #[tauri::command]

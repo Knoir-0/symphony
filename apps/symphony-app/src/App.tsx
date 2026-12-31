@@ -24,6 +24,7 @@ import {
   abortChatGeneration,
   answerGoalQuestions,
   cancelModelDownload,
+  consumePendingNotificationNavigation,
   createChatSession,
   DEFAULT_EXTERNAL_PROVIDER_POLICY,
   deleteChatSession,
@@ -62,6 +63,7 @@ import {
   subscribeChatTitleUpdates,
   subscribeChatToolEvents,
   subscribeErrorLogUpdates,
+  subscribeNotificationNavigate,
   formatPeerExternalModelId,
   isAnyExternalModelId,
   parseExternalModelId,
@@ -85,6 +87,7 @@ import {
   type FoundationStatus,
   type LiveStreamBlock,
   type ModelsInventorySnapshot,
+  type NotificationNavigationTarget,
   type PendingAttachment,
   type QueuedPrompt,
   type ToolInvocationRecord,
@@ -245,7 +248,7 @@ export default function App() {
     "local" | "external"
   >("local");
   const [settingsInitialSection, setSettingsInitialSection] = useState<
-    "appearance" | "runtime" | null
+    "appearance" | "notifications" | "runtime" | null
   >(null);
   const [errorLogCount, setErrorLogCount] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
@@ -1428,6 +1431,68 @@ export default function App() {
     },
     [setActiveProjectId, setExpandedProjectIds],
   );
+
+  const handleNotificationNavigate = useCallback(
+    async (target: NotificationNavigationTarget) => {
+      setMobileNavOpen(false);
+      if (target.section === "orchestrate" && target.goal_id) {
+        let workspaceId: string | null = null;
+        try {
+          const refreshed = await listChatSessions();
+          setSessions(refreshed);
+          const matched = refreshed.find((s) => s.id === target.goal_id);
+          workspaceId = matched?.workspace_id ?? null;
+        } catch {
+          // Keep existing sessions list if refresh fails.
+        }
+        await handleOpenAutomationRunInOrchestrate(target.goal_id, workspaceId);
+        return;
+      }
+      if (target.section === "automate") {
+        setSection("automate");
+        return;
+      }
+      if (target.section === "models") {
+        setModelsInitialFocus("local");
+        setSection("models");
+        return;
+      }
+      if (target.section === "settings") {
+        setSettingsInitialSection("notifications");
+        setSection("settings");
+      }
+    },
+    [handleOpenAutomationRunInOrchestrate],
+  );
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void consumePendingNotificationNavigation()
+      .then((pending) => {
+        if (active && pending) {
+          void handleNotificationNavigate(pending);
+        }
+      })
+      .catch(() => {});
+    void subscribeNotificationNavigate((target) => {
+      if (active) {
+        void handleNotificationNavigate(target);
+      }
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [handleNotificationNavigate]);
 
   const refreshGoalHistory = useCallback(async (goalId: string) => {
     if (pendingDeleteGoalIdsRef.current.has(goalId)) return;

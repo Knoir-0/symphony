@@ -59,12 +59,20 @@ pub async fn mark_chat_read(
     state: State<'_, AppCoreState>,
 ) -> Result<Option<String>, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let key = crate::notifications::goal_notification_key(parsed);
+    if let Some(coord) = state.notifications() {
+        coord.withdraw_local(&key);
+    }
     match state.ensure_embedded_mesh().await {
-        Ok(mesh) => mesh
-            .mark_chat_read(parsed)
-            .await
-            .map(|opt| opt.map(|ts| ts.to_rfc3339()))
-            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
+        Ok(mesh) => {
+            let res = mesh
+                .mark_chat_read(parsed)
+                .await
+                .map(|opt| opt.map(|ts| ts.to_rfc3339()))
+                .map_err(|e| log_cmd_err("symphony_app::chat", e))?;
+            mesh.broadcast_notification_dismiss(vec![key]).await;
+            Ok(res)
+        }
         Err(_) => state
             .embedded_runtime
             .store()

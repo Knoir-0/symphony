@@ -135,9 +135,34 @@ class MainActivity : TauriActivity() {
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         requestNotificationPermissionIfNeeded()
+        handleNotificationTapIntent(intent)
         if (SymphonyMeshForegroundService.isPersistedShareEnabled(applicationContext)) {
             startMeshForegroundService()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationTapIntent(intent)
+    }
+
+    private fun handleNotificationTapIntent(intent: Intent?) {
+        if (intent?.action != SymphonyNotifications.ACTION_NOTIFICATION_TAP) return
+        val key = intent.getStringExtra(SymphonyNotifications.EXTRA_KEY).orEmpty()
+        if (key.isBlank()) return
+        val actionId = intent.getStringExtra(SymphonyNotifications.EXTRA_ACTION_ID) ?: "default"
+        val navJson = intent.getStringExtra(SymphonyNotifications.EXTRA_NAV_JSON).orEmpty()
+        val approvalId = intent.getStringExtra(SymphonyNotifications.EXTRA_APPROVAL_ID).orEmpty()
+        val goalId = intent.getStringExtra(SymphonyNotifications.EXTRA_GOAL_ID).orEmpty()
+        SymphonyNotifications.cancelNotification(applicationContext, key)
+        SymphonyNativeBridge.notifyNotificationInteraction(
+            key = key,
+            actionId = actionId,
+            navigationJson = navJson,
+            approvalId = approvalId,
+            goalId = goalId,
+        )
     }
 
     override fun onResume() {
@@ -369,6 +394,26 @@ class MainActivity : TauriActivity() {
             Log.w(TAG, "OpenableColumns query failed: ${err.message}")
         }
         return uri.lastPathSegment
+    }
+
+    fun requestNotificationPermissionExplicit(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runOnUiThread {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_POST_NOTIFICATIONS
+                    )
+                }
+                return true
+            }
+        }
+        return false
     }
 
     private fun requestNotificationPermissionIfNeeded() {

@@ -1300,3 +1300,28 @@ export interface WebSearchConfigUpdate {
   github_token?: string | null;
   stackexchange_key?: string | null;
 }
+
+export type NotificationOutcomeScope = "all" | "failures_only";
+
+export interface NotificationConfig {
+  enabled: boolean;
+  needs_input: boolean;
+  chat_turns: boolean;
+  chat_turns_scope: NotificationOutcomeScope;
+  automations: boolean;
+  automations_scope: NotificationOutcomeScope;
+  model_downloads: boolean;
+}
+
+export type NotificationPermissionState =
+  | "granted"
+  | "denied"
+  | "not_determined"
+  | "unsupported";
+
+export interface NotificationNavigationTarget {
+  section: "orchestrate" | "automate" | "models" | "settings" | string;
+  goal_id?: string | null;
+  automation_id?: string | null;
+  model_id?: string | null;
+}

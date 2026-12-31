@@ -482,6 +482,13 @@ pub struct RemoteLiveChatEventsBatch {
     pub bundles: Vec<GoalDetailBundle>,
 }
 
+/// Cross-device OS notification withdrawal payload (`POST /mesh/v1/notifications/dismiss`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationDismissPayload {
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
 type MeshApiResult<T> = std::result::Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
 
 fn mesh_err(
@@ -557,6 +564,10 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         .route(
             "/mesh/v1/goals/read-state",
             post(handle_mesh_sync_goal_read_state),
+        )
+        .route(
+            "/mesh/v1/notifications/dismiss",
+            post(handle_mesh_dismiss_notifications),
         )
         .route(
             "/mesh/v1/goals/:goal_id",
@@ -2049,6 +2060,24 @@ async fn handle_mesh_sync_goal_read_state(
         }
     }
     Ok(Json(BundleSyncAck { synced: synced_any }))
+}
+
+async fn handle_mesh_dismiss_notifications(
+    State(inner): State<Arc<MeshInner>>,
+    Json(payload): Json<NotificationDismissPayload>,
+) -> MeshApiResult<BundleSyncAck> {
+    let sanitized: Vec<String> = payload
+        .keys
+        .into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty() && k.len() <= 128)
+        .take(32)
+        .collect();
+    let any = !sanitized.is_empty();
+    if any {
+        let _ = inner.notification_dismiss_tx.send(sanitized);
+    }
+    Ok(Json(BundleSyncAck { synced: any }))
 }
 
 async fn handle_mesh_delete_goal(

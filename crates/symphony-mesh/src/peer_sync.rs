@@ -288,6 +288,40 @@ impl MeshInner {
         });
     }
 
+    pub(crate) async fn broadcast_notification_dismiss(&self, keys: Vec<String>) {
+        let sanitized: Vec<String> = keys
+            .into_iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty() && k.len() <= 128)
+            .take(32)
+            .collect();
+        if sanitized.is_empty() {
+            return;
+        }
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers = self.online_workspace_sync_peers();
+        if peers.is_empty() {
+            return;
+        }
+
+        let payload = crate::transport::NotificationDismissPayload { keys: sanitized };
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .post(format!("{base_url}/mesh/v1/notifications/dismiss"))
+                        .timeout(Duration::from_secs(4))
+                        .json(&payload)
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
     pub(crate) async fn broadcast_goal_deleted(&self, goal_id: Uuid) {
         let Ok(identity) = self.current_identity() else {
             return;
@@ -2707,6 +2741,12 @@ impl MeshManager {
 
     pub async fn broadcast_permissions(&self, workspace_id: Option<Uuid>) {
         self.inner.broadcast_permissions(workspace_id).await;
+    }
+
+    /// Broadcasts deterministic notification keys to paired `ComputeAndWorkspaces` peers so they
+    /// immediately withdraw matching OS notifications after user interaction on this device.
+    pub async fn broadcast_notification_dismiss(&self, keys: Vec<String>) {
+        self.inner.broadcast_notification_dismiss(keys).await;
     }
 
     fn resolve_online_peer_endpoint(&self, owner_node_id: &str) -> Result<(NodeId, SocketAddr)> {

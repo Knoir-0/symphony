@@ -32,6 +32,7 @@ pub use downloader::{
     normalize_gguf_url, resolve_remote_gguf_metadata, validate_model_file_extension,
     validate_model_file_extension_for_target, verify_file_sha256, CustomModelDownloadRequest,
     DownloadProgress, DownloadState, GgufDownloadManager, LanBlobCandidate, LanBlobSource,
+    ModelDownloadOutcomeEvent,
 };
 pub use jni_backend::{
     format_chatml_prompt, register_embedded_driver, EmbeddedLlamaDriver,

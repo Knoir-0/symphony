@@ -12,7 +12,8 @@ pub mod schedule;
 pub mod store;
 
 pub use config::{
-    NodeConfig, SymphonyPaths, WebSearchConfig, WebSearchConfigStatus, WebSearchConfigUpdate,
+    NodeConfig, NotificationConfig, NotificationOutcomeScope, SymphonyPaths, WebSearchConfig,
+    WebSearchConfigStatus, WebSearchConfigUpdate,
 };
 pub use error::{Result, SymphonyError};
 pub use error_log::{ErrorLogEntry, ErrorLogLevel};

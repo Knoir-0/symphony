@@ -1,9 +1,11 @@
 pub mod android_bridge;
 mod commands;
 pub mod events;
+pub mod notifications;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use symphony_core::config::{set_platform_data_root, NodeConfig, SymphonyPaths};
@@ -37,9 +39,10 @@ pub use crate::events::{
     ChatDeltaEventPayload, ChatStateEventPayload, ChatTitleUpdatedEventPayload,
     ChatToolEventPayload, PermissionsUpdatedPayload, RuntimeConnectionMode,
     WorkspaceMemoriesUpdatedPayload, AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT, CHAT_STATE_EVENT,
-    CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT, PERMISSIONS_UPDATED_EVENT,
-    WORKSPACE_MEMORIES_UPDATED_EVENT,
+    CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT,
+    NOTIFICATION_NAVIGATE_EVENT, PERMISSIONS_UPDATED_EVENT, WORKSPACE_MEMORIES_UPDATED_EVENT,
 };
+use crate::notifications::NotificationCoordinator;
 
 pub(crate) struct AppCoreState {
     pub(crate) embedded_runtime: LocalInferenceRuntime,
@@ -55,9 +58,14 @@ pub(crate) struct AppCoreState {
     pub(crate) tray_available: AtomicBool,
     pub(crate) live_bridge_attached: AtomicBool,
     pub(crate) automation_bridge_attached: AtomicBool,
+    pub(crate) notifications: OnceLock<Arc<NotificationCoordinator>>,
 }
 
 impl AppCoreState {
+    pub(crate) fn notifications(&self) -> Option<Arc<NotificationCoordinator>> {
+        self.notifications.get().cloned()
+    }
+
     pub(crate) fn attach_automation_bridge(
         &self,
         app: &AppHandle,
@@ -72,10 +80,14 @@ impl AppCoreState {
         }
         let mut rx = scheduler.subscribe_events();
         let app_clone = app.clone();
+        let notif_opt = self.notifications();
         tauri::async_runtime::spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(evt) => {
+                        if let Some(ref coord) = notif_opt {
+                            coord.on_automation_event(&evt);
+                        }
                         let _ = app_clone.emit(AUTOMATION_UPDATED_EVENT, evt);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -106,10 +118,32 @@ impl AppCoreState {
         }
         let mut rx = mesh.subscribe_live_chat_events();
         let app_clone = app.clone();
+        let chat_notif_opt = self.notifications();
         tauri::async_runtime::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(evt) => emit_mesh_live_chat_event(&app_clone, evt),
+                    Ok(evt) => {
+                        if let Some(ref coord) = chat_notif_opt {
+                            coord.on_live_chat_event(&evt);
+                        }
+                        emit_mesh_live_chat_event(&app_clone, evt);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        let mut dismiss_rx = mesh.subscribe_notification_dismiss_events();
+        let dismiss_notif_opt = self.notifications();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                match dismiss_rx.recv().await {
+                    Ok(keys) => {
+                        if let Some(ref coord) = dismiss_notif_opt {
+                            coord.on_remote_dismiss(keys);
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -243,7 +277,7 @@ impl AppCoreState {
 }
 
 #[cfg(desktop)]
-fn show_main_window(app: &AppHandle) {
+pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -315,6 +349,7 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
         tray_available: AtomicBool::new(false),
         live_bridge_attached: AtomicBool::new(false),
         automation_bridge_attached: AtomicBool::new(false),
+        notifications: OnceLock::new(),
     })
 }
 
@@ -408,6 +443,22 @@ pub fn run() {
                 .map_err(|e| std::io::Error::other(format!("Symphony init error: {e}")))?;
             app.manage(core_state);
 
+            let coordinator = NotificationCoordinator::start(app.handle().clone());
+            if let Some(state) = app.try_state::<AppCoreState>() {
+                let _ = state.notifications.set(Arc::clone(&coordinator));
+                let mut dl_rx = state.embedded_runtime.downloader().subscribe_outcomes();
+                let dl_coord = Arc::clone(&coordinator);
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match dl_rx.recv().await {
+                            Ok(evt) => dl_coord.on_model_download_outcome(&evt),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
+            }
+
             let error_log_handle = app.handle().clone();
             subscribe_global_error_log(move || {
                 let _ = error_log_handle.emit(ERROR_LOG_UPDATED_EVENT, ());
@@ -473,6 +524,13 @@ pub fn run() {
             commands::system::get_storage_breakdown,
             commands::system::get_web_search_config,
             commands::system::update_web_search_config,
+            commands::notifications::get_notification_settings,
+            commands::notifications::update_notification_settings,
+            commands::notifications::get_notification_permission_state,
+            commands::notifications::request_notification_permission,
+            commands::notifications::open_os_notification_settings,
+            commands::notifications::send_test_notification,
+            commands::notifications::consume_pending_notification_navigation,
             commands::fleet::get_fleet_overview,
             commands::fleet::sync_mesh_peers,
             commands::fleet::generate_pairing_preview,

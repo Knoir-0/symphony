@@ -88,6 +88,118 @@ fn notification_cache_cell() -> &'static RwLock<AndroidNotificationRuntimeCache>
     NOTIFICATION_CACHE.get_or_init(|| RwLock::new(AndroidNotificationRuntimeCache::default()))
 }
 
+pub fn is_android_app_in_foreground() -> bool {
+    APP_IN_FOREGROUND.load(Ordering::Acquire)
+}
+
+pub fn android_show_notification(payload_json: &str) -> std::result::Result<(), String> {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return Err("Android JVM bridge not initialized".into());
+    };
+    let mut env = handles
+        .vm
+        .attach_current_thread()
+        .map_err(|e| format!("failed attaching JNI thread: {e}"))?;
+    let j_payload = env
+        .new_string(payload_json)
+        .map_err(|e| format!("failed allocating JNI payload string: {e}"))?;
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let res = env
+        .call_static_method(
+            cls,
+            "showOsNotification",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&j_payload)],
+        )
+        .map_err(|e| format!("showOsNotification JNI call failed: {e}"))?
+        .z()
+        .map_err(|e| format!("showOsNotification JNI return failed: {e}"))?;
+    if res {
+        Ok(())
+    } else {
+        Err("Android declined notification delivery (check notification permission)".into())
+    }
+}
+
+pub fn android_cancel_notification(key: &str) {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(j_key) = env.new_string(key) else {
+        return;
+    };
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let _ = env.call_static_method(
+        cls,
+        "cancelOsNotification",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&j_key)],
+    );
+}
+
+pub fn android_get_notification_permission_state() -> String {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return "unsupported".into();
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return "unsupported".into();
+    };
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let Ok(val) = env.call_static_method(
+        cls,
+        "getOsNotificationPermissionState",
+        "()Ljava/lang/String;",
+        &[],
+    ) else {
+        return "unsupported".into();
+    };
+    let Ok(obj) = val.l() else {
+        return "unsupported".into();
+    };
+    let jstr = JString::from(obj);
+    env.get_string(&jstr)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "unsupported".into())
+}
+
+pub fn android_request_notification_permission() -> bool {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return false;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return false;
+    };
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    env.call_static_method(cls, "requestOsNotificationPermission", "()Z", &[])
+        .ok()
+        .and_then(|v| v.z().ok())
+        .unwrap_or(false)
+}
+
+pub fn android_open_notification_settings() -> std::result::Result<(), String> {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return Err("Android JVM bridge not initialized".into());
+    };
+    let mut env = handles
+        .vm
+        .attach_current_thread()
+        .map_err(|e| format!("failed attaching JNI thread: {e}"))?;
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let ok = env
+        .call_static_method(cls, "openOsNotificationSettings", "()Z", &[])
+        .map_err(|e| format!("openOsNotificationSettings JNI call failed: {e}"))?
+        .z()
+        .unwrap_or(false);
+    if ok {
+        Ok(())
+    } else {
+        Err("Unable to open Android notification settings".into())
+    }
+}
+
 /// Returns true when the Android Foreground Service should stay alive: either Share Compute is
 /// enabled, or an on-device local inference / model download is actively running.
 pub fn should_run_android_foreground_service(
@@ -1691,6 +1803,52 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetApp
             });
         }
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeOnNotificationInteraction(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    key: JString<'_>,
+    action_id: JString<'_>,
+    navigation_json: JString<'_>,
+    approval_id: JString<'_>,
+    goal_id: JString<'_>,
+) {
+    let key_str: String = env.get_string(&key).map(Into::into).unwrap_or_default();
+    let action_str: String = env
+        .get_string(&action_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    let nav_str: String = env
+        .get_string(&navigation_json)
+        .map(Into::into)
+        .unwrap_or_default();
+    let approval_str: String = env
+        .get_string(&approval_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    let goal_str: String = env.get_string(&goal_id).map(Into::into).unwrap_or_default();
+
+    if key_str.trim().is_empty() || action_str.trim().is_empty() {
+        return;
+    }
+
+    let navigation = if nav_str.trim().is_empty() {
+        None
+    } else {
+        serde_json::from_str(&nav_str).ok()
+    };
+
+    crate::notifications::dispatch_platform_interaction(
+        crate::notifications::NotificationInteraction {
+            key: key_str,
+            action_id: action_str,
+            navigation,
+            approval_id: (!approval_str.trim().is_empty()).then_some(approval_str),
+            goal_id: (!goal_str.trim().is_empty()).then_some(goal_str),
+        },
+    );
 }
 
 #[no_mangle]

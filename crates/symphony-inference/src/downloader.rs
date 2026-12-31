@@ -430,6 +430,16 @@ fn verify_file_sha256_with_progress(
     Ok(())
 }
 
+/// Terminal outcome broadcast when a local model download completes or fails (never on cancel).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDownloadOutcomeEvent {
+    pub model_id: String,
+    pub display_name: String,
+    pub succeeded: bool,
+    pub error: Option<String>,
+    pub from_lan: bool,
+}
+
 /// Manages resumable HTTP Range downloads, cancellation, and mandatory SHA-256 verification.
 #[derive(Clone)]
 pub struct GgufDownloadManager {
@@ -439,6 +449,7 @@ pub struct GgufDownloadManager {
     progress: Arc<Mutex<BTreeMap<String, DownloadProgress>>>,
     cancellations: Arc<Mutex<BTreeMap<String, CancellationToken>>>,
     lan_source: Arc<Mutex<Option<Arc<dyn LanBlobSource>>>>,
+    outcome_tx: tokio::sync::broadcast::Sender<ModelDownloadOutcomeEvent>,
 }
 
 impl GgufDownloadManager {
@@ -448,6 +459,7 @@ impl GgufDownloadManager {
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| SymphonyError::Network(e.to_string()))?;
+        let (outcome_tx, _) = tokio::sync::broadcast::channel(64);
 
         Ok(Self {
             paths,
@@ -456,7 +468,15 @@ impl GgufDownloadManager {
             progress: Arc::new(Mutex::new(BTreeMap::new())),
             cancellations: Arc::new(Mutex::new(BTreeMap::new())),
             lan_source: Arc::new(Mutex::new(None)),
+            outcome_tx,
         })
+    }
+
+    /// Subscribes to terminal model download outcomes (`Completed` / `Failed`).
+    pub fn subscribe_outcomes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<ModelDownloadOutcomeEvent> {
+        self.outcome_tx.subscribe()
     }
 
     pub fn set_lan_blob_source(&self, source: Arc<dyn LanBlobSource>) {
@@ -552,14 +572,26 @@ impl GgufDownloadManager {
         tokio::spawn(async move {
             if let Err(err) = mgr.run_download_pipeline(entry.clone(), token).await {
                 warn!(model_id = %entry.model_id, error = %err, "GGUF model download failed");
+                let mut emit_failed = false;
+                let err_text = err.to_string();
                 mgr.update_state(&entry.model_id, |p| {
                     if p.state != DownloadState::Cancelled {
                         p.state = DownloadState::Failed;
-                        p.error = Some(err.to_string());
+                        p.error = Some(err_text.clone());
                         p.speed_bps = 0;
                         p.updated_at = Utc::now();
+                        emit_failed = true;
                     }
                 });
+                if emit_failed {
+                    let _ = mgr.outcome_tx.send(ModelDownloadOutcomeEvent {
+                        model_id: entry.model_id.clone(),
+                        display_name: entry.display_name.clone(),
+                        succeeded: false,
+                        error: Some(err_text),
+                        from_lan: false,
+                    });
+                }
             }
             if let Ok(mut guard) = mgr.cancellations.lock() {
                 guard.remove(&entry.model_id);
@@ -1009,6 +1041,14 @@ impl GgufDownloadManager {
             p.speed_bps = 0;
             p.error = None;
             p.updated_at = Utc::now();
+        });
+
+        let _ = self.outcome_tx.send(ModelDownloadOutcomeEvent {
+            model_id: entry.model_id.clone(),
+            display_name: entry.display_name.clone(),
+            succeeded: true,
+            error: None,
+            from_lan: transferred_from_lan,
         });
 
         Ok(installed)

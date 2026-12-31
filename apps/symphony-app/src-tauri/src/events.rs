@@ -10,6 +10,7 @@ pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
 pub const WORKSPACE_MEMORIES_UPDATED_EVENT: &str = "symphony://workspace-memories-updated";
 pub const PERMISSIONS_UPDATED_EVENT: &str = "symphony://permissions-updated";
 pub const ERROR_LOG_UPDATED_EVENT: &str = "symphony://error-log-updated";
+pub const NOTIFICATION_NAVIGATE_EVENT: &str = "symphony://notification-navigate";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceMemoriesUpdatedPayload {

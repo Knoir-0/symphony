@@ -357,6 +357,7 @@ pub struct MeshInner {
     pub(crate) live_chat_tx: tokio::sync::broadcast::Sender<MeshLiveChatEvent>,
     pub(crate) workspace_memory_tx: tokio::sync::broadcast::Sender<Uuid>,
     pub(crate) permissions_tx: tokio::sync::broadcast::Sender<Option<Uuid>>,
+    pub(crate) notification_dismiss_tx: tokio::sync::broadcast::Sender<Vec<String>>,
     pub(crate) outbound_live_tx: tokio::sync::mpsc::UnboundedSender<MeshLiveChatEvent>,
     pub(crate) mcp_manager: symphony_skills::McpClientManager,
     pub(crate) orchestrator: OnceLock<OrchestratorEngine>,
@@ -772,6 +773,7 @@ impl MeshManager {
         let (live_chat_tx, _) = tokio::sync::broadcast::channel::<MeshLiveChatEvent>(512);
         let (workspace_memory_tx, _) = tokio::sync::broadcast::channel::<Uuid>(128);
         let (permissions_tx, _) = tokio::sync::broadcast::channel::<Option<Uuid>>(128);
+        let (notification_dismiss_tx, _) = tokio::sync::broadcast::channel::<Vec<String>>(128);
         let (outbound_live_tx, mut outbound_live_rx) =
             tokio::sync::mpsc::unbounded_channel::<MeshLiveChatEvent>();
 
@@ -799,6 +801,7 @@ impl MeshManager {
             live_chat_tx,
             workspace_memory_tx,
             permissions_tx,
+            notification_dismiss_tx,
             outbound_live_tx,
             mcp_manager,
             orchestrator: OnceLock::new(),
@@ -1044,6 +1047,13 @@ impl MeshManager {
 
     pub fn subscribe_permission_events(&self) -> tokio::sync::broadcast::Receiver<Option<Uuid>> {
         self.inner.permissions_tx.subscribe()
+    }
+
+    /// Subscribes to cross-device OS notification withdrawal keys received from paired peers.
+    pub fn subscribe_notification_dismiss_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Vec<String>> {
+        self.inner.notification_dismiss_tx.subscribe()
     }
 
     /// Returns snapshots of all currently active/streaming chat turns across the mesh so a device

@@ -2669,6 +2669,72 @@ async fn chat_read_state_syncs_realtime_and_reconciles_across_peers() {
 }
 
 #[tokio::test]
+async fn notification_dismiss_broadcasts_to_workspace_sync_peers_and_rejects_compute_only() {
+    use symphony_core::domain::PeerSyncScope;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "Notif Host A",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let peer_b = spawn_test_mesh_node(
+        &tmp.path().join("peer_b"),
+        "Notif Peer B",
+        PlatformTarget::Android,
+        None,
+    )
+    .await;
+
+    let ticket = host_a.generate_pairing_ticket().await.unwrap();
+    peer_b
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: PeerSyncScope::ComputeAndWorkspaces,
+        })
+        .await
+        .unwrap();
+    host_a.sync_peers_now().await.unwrap();
+    peer_b.sync_peers_now().await.unwrap();
+
+    let mut dismiss_rx_a = host_a.subscribe_notification_dismiss_events();
+    peer_b
+        .broadcast_notification_dismiss(vec!["goal:1234".into(), "approval:5678".into()])
+        .await;
+
+    let received = tokio::time::timeout(Duration::from_secs(3), dismiss_rx_a.recv())
+        .await
+        .expect("timed out waiting for notification dismiss")
+        .expect("dismiss broadcast channel");
+    assert_eq!(
+        received,
+        vec!["goal:1234".to_string(), "approval:5678".to_string()]
+    );
+
+    // Downgrade peer_b to ComputeOnly on host_a -> dismissal must be rejected (403) and not delivered.
+    let peer_b_id = peer_b.runtime().node_config().unwrap().node_id;
+    host_a
+        .set_peer_sync_scope(peer_b_id.as_str(), PeerSyncScope::ComputeOnly)
+        .await
+        .unwrap();
+    peer_b
+        .broadcast_notification_dismiss(vec!["goal:blocked".into()])
+        .await;
+    let blocked = tokio::time::timeout(Duration::from_millis(350), dismiss_rx_a.recv()).await;
+    assert!(
+        blocked.is_err(),
+        "ComputeOnly peer must not be allowed to dismiss workspace notifications"
+    );
+
+    host_a.shutdown();
+    peer_b.shutdown();
+}
+
+#[tokio::test]
 async fn lan_proxy_external_provider_respects_share_with_lan_independently_of_share_compute() {
     use axum::response::sse::{Event, Sse};
     use axum::routing::post;

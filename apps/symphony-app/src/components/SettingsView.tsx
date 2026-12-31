@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  Bell,
   ChevronDown,
   ChevronFirst,
   ChevronLast,
@@ -32,9 +33,11 @@ import {
 } from "lucide-react";
 import {
   copyTextToClipboard,
+  DEFAULT_NOTIFICATION_CONFIG,
   fetchStorageBreakdown,
   fetchWebSearchConfig,
   formatBytes,
+  getNotificationSettings,
   openExternalUrl,
   updateWebSearchConfig,
 } from "../api";
@@ -45,6 +48,7 @@ import type {
   InferenceEngineConfig,
   LlamaServerSource,
   ModelsInventorySnapshot,
+  NotificationConfig,
   StorageBreakdown,
   WebSearchConfigStatus,
   WebSearchConfigUpdate,
@@ -59,6 +63,7 @@ import {
 } from "../theme";
 import { ErrorLogView } from "./ErrorLogView";
 import { LicensesView } from "./LicensesView";
+import { NotificationsSection } from "./settings/NotificationsSection";
 import { MetaTag, StatusDot } from "./ui/Badge";
 import { Banner } from "./ui/Banner";
 import { CopyButton } from "./ui/CopyableField";
@@ -74,6 +79,7 @@ import {
 
 type SettingsSectionId =
   | "appearance"
+  | "notifications"
   | "storage"
   | "runtime"
   | "web_search"
@@ -284,6 +290,11 @@ const SECTION_META: Record<
     subtitle: "Theme, palette, text size, motion & layout",
     icon: Palette,
   },
+  notifications: {
+    label: "Notifications",
+    subtitle: "OS alerts, categories & lock-screen delivery",
+    icon: Bell,
+  },
   storage: {
     label: "Storage & Data",
     subtitle: "Local disk usage & state directories",
@@ -366,6 +377,8 @@ export function SettingsView({
   const [selectedSection, setSelectedSection] = useState<SettingsSectionId>(
     initialSection ?? "appearance",
   );
+  const [notificationConfig, setNotificationConfig] =
+    useState<NotificationConfig>(DEFAULT_NOTIFICATION_CONFIG);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(
     Boolean(initialSection),
   );
@@ -698,6 +711,18 @@ export function SettingsView({
     );
   }, [status, errorLogCount, handleCopyValue]);
 
+  useEffect(() => {
+    let active = true;
+    void getNotificationSettings()
+      .then((cfg) => {
+        if (active) setNotificationConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleSelectSection = (id: SettingsSectionId, isMobile: boolean) => {
     setSelectedSection(id);
     if (isMobile) {
@@ -721,7 +746,7 @@ export function SettingsView({
       eyebrow: string;
       items: SettingsSectionId[];
     }> = [
-      { eyebrow: "Preferences", items: ["appearance"] },
+      { eyebrow: "Preferences", items: ["appearance", "notifications"] },
       { eyebrow: "System", items: ["storage", "runtime", "web_search", "errors"] },
       { eyebrow: "About", items: ["licenses", "attributions"] },
     ];
@@ -734,6 +759,30 @@ export function SettingsView({
               {resolvedTheme === "dark" ? "Dark" : "Light"}
             </span>
           );
+        case "notifications": {
+          if (!notificationConfig.enabled) {
+            return (
+              <span className="text-[0.6875rem] font-mono text-zinc-500 shrink-0">
+                Off
+              </span>
+            );
+          }
+          const activeCount = [
+            notificationConfig.needs_input,
+            notificationConfig.chat_turns,
+            notificationConfig.automations,
+            notificationConfig.model_downloads,
+          ].filter(Boolean).length;
+          return activeCount > 0 ? (
+            <span className="text-[0.6875rem] font-mono text-emerald-300 shrink-0">
+              {activeCount}/4 on
+            </span>
+          ) : (
+            <span className="text-[0.6875rem] font-mono text-amber-300 shrink-0">
+              Muted
+            </span>
+          );
+        }
         case "storage":
           return (
             <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
@@ -2512,6 +2561,10 @@ export function SettingsView({
     switch (selectedSection) {
       case "appearance":
         return renderAppearancePane();
+      case "notifications":
+        return (
+          <NotificationsSection onConfigChange={setNotificationConfig} />
+        );
       case "storage":
         return renderStoragePane();
       case "runtime":

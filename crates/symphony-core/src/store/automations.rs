@@ -595,6 +595,23 @@ impl SymphonyStore {
         Ok(affected > 0)
     }
 
+    pub fn get_automation_run_by_goal_id(&self, goal_id: Uuid) -> Result<Option<AutomationRun>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT id, automation_id, goal_id, trigger_source, status,
+                        output_preview, error_text, tool_calls_count, started_at, ended_at
+                 FROM automation_runs
+                 WHERE goal_id = ?1
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+                params![goal_id.to_string()],
+                map_automation_run_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn list_automation_runs(
         &self,
         automation_id: Option<Uuid>,

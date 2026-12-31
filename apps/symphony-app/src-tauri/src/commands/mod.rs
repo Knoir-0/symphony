@@ -6,6 +6,7 @@ pub mod checkpoints;
 pub mod fleet;
 pub mod goals;
 pub mod models;
+pub mod notifications;
 pub mod providers;
 pub mod skills;
 pub mod system;

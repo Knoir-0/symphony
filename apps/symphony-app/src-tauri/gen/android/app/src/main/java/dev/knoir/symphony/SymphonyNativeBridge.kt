@@ -47,6 +47,15 @@ object SymphonyNativeBridge {
     private external fun nativeSetAppForeground(inForeground: Boolean)
 
     @JvmStatic
+    private external fun nativeOnNotificationInteraction(
+        key: String,
+        actionId: String,
+        navigationJson: String,
+        approvalId: String,
+        goalId: String,
+    )
+
+    @JvmStatic
     external fun nativeOnLiteRtToken(callbackHandle: Long, tokenDelta: String)
 
     @Synchronized
@@ -119,6 +128,21 @@ object SymphonyNativeBridge {
             nativeSetAppForeground(inForeground)
         } catch (err: Throwable) {
             Log.w(TAG, "notifyAppForegroundChanged failed: ${err.message}")
+        }
+    }
+
+    fun notifyNotificationInteraction(
+        key: String,
+        actionId: String,
+        navigationJson: String,
+        approvalId: String,
+        goalId: String,
+    ) {
+        if (!rustAttached) return
+        try {
+            nativeOnNotificationInteraction(key, actionId, navigationJson, approvalId, goalId)
+        } catch (err: Throwable) {
+            Log.w(TAG, "notifyNotificationInteraction failed: ${err.message}")
         }
     }
 
@@ -265,6 +289,41 @@ object SymphonyNativeBridge {
             Log.w(TAG, "Battery optimization exemption intent failed: ${err.message}")
             false
         }
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`android_show_notification`)
+    fun showOsNotification(payloadJson: String): Boolean {
+        val ctx = appContext ?: return false
+        return SymphonyNotifications.showNotification(ctx, payloadJson)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`android_cancel_notification`)
+    fun cancelOsNotification(key: String) {
+        val ctx = appContext ?: return
+        SymphonyNotifications.cancelNotification(ctx, key)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`android_get_notification_permission_state`)
+    fun getOsNotificationPermissionState(): String {
+        val ctx = appContext ?: return "unsupported"
+        return SymphonyNotifications.getPermissionState(ctx)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`android_request_notification_permission`)
+    fun requestOsNotificationPermission(): Boolean {
+        val activity = activityRef?.get() ?: return false
+        return activity.requestNotificationPermissionExplicit()
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`android_open_notification_settings`)
+    fun openOsNotificationSettings(): Boolean {
+        val ctx = activityRef?.get() ?: appContext ?: return false
+        return SymphonyNotifications.openNotificationSettings(ctx)
     }
 
     @JvmStatic

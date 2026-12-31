@@ -163,6 +163,61 @@ fn default_daemon_port() -> u16 {
     DEFAULT_DAEMON_PORT
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Binary outcome scope for chat turn and scheduled automation OS notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationOutcomeScope {
+    /// Notify on both completed and failed runs/turns.
+    #[default]
+    All,
+    /// Notify only on failures/errors.
+    FailuresOnly,
+}
+
+/// Per-device OS notification preferences (local-only; never synced across mesh peers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    /// Master opt-in switch (defaults to `false`).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Notify when an agent pauses for a permission approval or clarifying question.
+    #[serde(default = "default_true")]
+    pub needs_input: bool,
+    /// Notify when an interactive Orchestrate chat turn finishes or fails.
+    #[serde(default = "default_true")]
+    pub chat_turns: bool,
+    /// Whether chat turn notifications fire for completed+failed (`all`) or failures only (`failures_only`).
+    #[serde(default)]
+    pub chat_turns_scope: NotificationOutcomeScope,
+    /// Notify when a scheduled automation run finishes or fails.
+    #[serde(default = "default_true")]
+    pub automations: bool,
+    /// Whether scheduled automation notifications fire for completed+failed (`all`) or failures only (`failures_only`).
+    #[serde(default)]
+    pub automations_scope: NotificationOutcomeScope,
+    /// Notify when a local model download completes or fails.
+    #[serde(default = "default_true")]
+    pub model_downloads: bool,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            needs_input: true,
+            chat_turns: true,
+            chat_turns_scope: NotificationOutcomeScope::All,
+            automations: true,
+            automations_scope: NotificationOutcomeScope::All,
+            model_downloads: true,
+        }
+    }
+}
+
 /// Persistent per-node configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeConfig {
@@ -203,6 +258,9 @@ pub struct NodeConfig {
     /// Disabled by default so human approval happens in the Review Queue.
     #[serde(default)]
     pub allow_git_push: bool,
+    /// Per-device OS notification preferences (local-only; opt-in and disabled by default).
+    #[serde(default)]
+    pub notifications: NotificationConfig,
 }
 
 impl NodeConfig {
@@ -230,6 +288,7 @@ impl NodeConfig {
             static_peers: Vec::new(),
             allow_web_tools: false,
             allow_git_push: false,
+            notifications: NotificationConfig::default(),
         }
     }
 
@@ -596,5 +655,40 @@ mod tests {
         });
         assert_eq!(updated.brave_api_key, None);
         assert_eq!(updated.github_token.as_deref(), Some("ghp_1234567890wxyz"));
+    }
+
+    #[test]
+    fn notification_config_defaults_opt_in_and_backward_compatible() {
+        let def = NotificationConfig::default();
+        assert!(!def.enabled);
+        assert!(def.needs_input);
+        assert!(def.chat_turns);
+        assert_eq!(def.chat_turns_scope, NotificationOutcomeScope::All);
+        assert!(def.automations);
+        assert_eq!(def.automations_scope, NotificationOutcomeScope::All);
+        assert!(def.model_downloads);
+
+        // Legacy node_config.json without `notifications` field deserializes with defaults.
+        let mut cfg = NodeConfig::default_for_local_host("Test Mac", PlatformTarget::Macos);
+        let mut json_val = serde_json::to_value(&cfg).expect("serialize NodeConfig");
+        json_val.as_object_mut().unwrap().remove("notifications");
+        let parsed: NodeConfig = serde_json::from_value(json_val).expect("deserialize legacy");
+        assert_eq!(parsed.notifications, NotificationConfig::default());
+
+        // Roundtrip binary scope (`failures_only`).
+        cfg.notifications.enabled = true;
+        cfg.notifications.chat_turns_scope = NotificationOutcomeScope::FailuresOnly;
+        cfg.notifications.automations_scope = NotificationOutcomeScope::FailuresOnly;
+        let roundtrip: NodeConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(roundtrip.notifications.enabled);
+        assert_eq!(
+            roundtrip.notifications.chat_turns_scope,
+            NotificationOutcomeScope::FailuresOnly
+        );
+        assert_eq!(
+            roundtrip.notifications.automations_scope,
+            NotificationOutcomeScope::FailuresOnly
+        );
     }
 }
