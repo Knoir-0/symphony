@@ -711,6 +711,7 @@ export interface LiveToolCallItem {
   modified_files?: string[];
   is_skill?: boolean;
   job_id?: string;
+  subagent?: SubagentRun;
 }
 
 export type LiveStreamBlock =

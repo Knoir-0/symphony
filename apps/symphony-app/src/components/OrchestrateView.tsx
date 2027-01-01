@@ -119,6 +119,7 @@ import { ActivityPanel } from "./ToolCallsPanel";
 import { ChangeCheckpointsPanel } from "./ChangeCheckpointsPanel";
 import {
   buildOrchestrateTimeline,
+  collectLiveSubagentIds,
   condenseLiveStreamBlocks,
   condenseTimelineBlocks,
 } from "../orchestrateTimeline";
@@ -134,7 +135,6 @@ import {
 } from "./orchestrate/SlashCommandMenu";
 import { QuestionQueueCard } from "./orchestrate/QuestionQueueCard";
 import { ApprovalQueueCard } from "./orchestrate/ApprovalQueueCard";
-import { SubagentActivityCard } from "./orchestrate/SubagentActivityCard";
 import { TurnDotRail } from "./orchestrate/TurnDotRail";
 import { InlineConfirm } from "./ui/InlineConfirm";
 
@@ -1106,15 +1106,33 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     lastScrollTopRef.current = el.scrollTop;
   }, []);
 
-  const timeline = useMemo(
-    () => buildOrchestrateTimeline(messages, toolInvocations),
-    [messages, toolInvocations],
+  const liveMatchedSubagentIds = useMemo(
+    () =>
+      isGenerating
+        ? collectLiveSubagentIds(liveStreamBlocks, subagents)
+        : new Set<string>(),
+    [isGenerating, liveStreamBlocks, subagents],
   );
 
-  const condensedLiveBlocks = useMemo(
-    () => condenseLiveStreamBlocks(liveStreamBlocks),
-    [liveStreamBlocks],
+  const timeline = useMemo(
+    () =>
+      buildOrchestrateTimeline(messages, toolInvocations, subagents, {
+        excludeSubagentIds: liveMatchedSubagentIds,
+        isGenerating,
+      }),
+    [messages, toolInvocations, subagents, liveMatchedSubagentIds, isGenerating],
   );
+
+  const condensedLiveBlocks = useMemo(() => {
+    const activeUnmatched = subagents.filter(
+      (sa) => sa.status === "running" || sa.status === "paused_approval",
+    );
+    return condenseLiveStreamBlocks(
+      liveStreamBlocks,
+      subagents,
+      activeUnmatched,
+    );
+  }, [liveStreamBlocks, subagents]);
 
   const userTurns = useMemo(
     () =>
@@ -2539,6 +2557,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                                 key={block.id}
                                 items={block.items}
                                 isRunning={isTrailingLive}
+                                onCancelSubagent={onCancelSubagent}
                               />
                             );
                           }
@@ -2555,44 +2574,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             </div>
                           );
                         })}
-                        {(() => {
-                          if (subagents.length === 0) return null;
-                          // Scope persisted subagents to the assistant turn whose time window
-                          // covers `sa.created_at` so multi-turn threads display each turn's
-                          // subagents inline where they were spawned.
-                          const prevUser = timeline
-                            .slice(0, entryIdx)
-                            .reverse()
-                            .find((e) => e.kind === "user");
-                          const nextUser = timeline
-                            .slice(entryIdx + 1)
-                            .find((e) => e.kind === "user");
-                          const startMs = prevUser
-                            ? Date.parse(prevUser.message.created_at)
-                            : Number.NEGATIVE_INFINITY;
-                          const endMs = nextUser
-                            ? Date.parse(nextUser.message.created_at)
-                            : Number.POSITIVE_INFINITY;
-                          const turnSubagents = subagents.filter((sa) => {
-                            if (
-                              isGenerating &&
-                              (sa.status === "running" ||
-                                sa.status === "paused_approval")
-                            ) {
-                              return false;
-                            }
-                            const t = Date.parse(sa.created_at);
-                            if (Number.isNaN(t)) return isLastEntry;
-                            return t >= startMs && t < endMs;
-                          });
-                          if (turnSubagents.length === 0) return null;
-                          return (
-                            <SubagentActivityCard
-                              subagents={turnSubagents}
-                              onCancel={onCancelSubagent}
-                            />
-                          );
-                        })()}
                         {(() => {
                           if (!activeGoalId || goalCheckpoints.length === 0) {
                             return null;
@@ -2704,6 +2685,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                                   key={block.id}
                                   items={block.items}
                                   isRunning={hasActiveStep || isLastBlock}
+                                  onCancelSubagent={onCancelSubagent}
                                 />
                               );
                             }
@@ -2729,31 +2711,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           )}
                         </>
                       )}
-                      {(() => {
-                        const lastUser = [...timeline]
-                          .reverse()
-                          .find((e) => e.kind === "user");
-                        const turnStartMs = lastUser
-                          ? Date.parse(lastUser.message.created_at)
-                          : Number.NEGATIVE_INFINITY;
-                        const activeTurnSubagents = subagents.filter((sa) => {
-                          if (
-                            sa.status === "running" ||
-                            sa.status === "paused_approval"
-                          ) {
-                            return true;
-                          }
-                          const t = Date.parse(sa.created_at);
-                          return !Number.isNaN(t) && t >= turnStartMs;
-                        });
-                        if (activeTurnSubagents.length === 0) return null;
-                        return (
-                          <SubagentActivityCard
-                            subagents={activeTurnSubagents}
-                            onCancel={onCancelSubagent}
-                          />
-                        );
-                      })()}
                     </div>
                   )}
                 </div>

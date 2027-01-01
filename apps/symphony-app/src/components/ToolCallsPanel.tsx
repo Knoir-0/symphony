@@ -7,11 +7,14 @@ import {
   Layers,
   Loader2,
   Sparkles,
+  Square,
   XCircle,
 } from "lucide-react";
 import type {
   LiveToolCallItem,
   SessionContextSnapshot,
+  SubagentRun,
+  SubagentStatus,
   ToolInvocationRecord,
 } from "../types";
 import type { ActivityStepItem } from "../orchestrateTimeline";
@@ -455,19 +458,131 @@ function ToolCallDetails({ item }: { item: LiveToolCallItem }) {
   );
 }
 
+function subagentStatusDotClass(status: SubagentStatus): string {
+  switch (status) {
+    case "running":
+      return "bg-violet-400 animate-pulse";
+    case "paused_approval":
+      return "bg-amber-400 animate-pulse";
+    case "succeeded":
+      return "bg-emerald-400";
+    case "failed":
+    case "cancelled":
+      return "bg-rose-400";
+  }
+}
+
+function isSubagentActive(sa: SubagentRun): boolean {
+  return sa.status === "running" || sa.status === "paused_approval";
+}
+
+function SubagentDetails({ subagent }: { subagent: SubagentRun }) {
+  return (
+    <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-3 space-y-2.5 text-xs">
+      <p className="text-zinc-400 leading-relaxed">{subagent.task}</p>
+
+      {subagent.trace.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[0.625rem] font-mono uppercase tracking-wider text-zinc-500">
+            Tool Trace
+          </div>
+          {subagent.trace.map((step, idx) => (
+            <div
+              key={`${subagent.id}-step-${idx}`}
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                    step.status === "ok"
+                      ? "bg-emerald-400"
+                      : step.status === "paused"
+                        ? "bg-amber-400 animate-pulse"
+                        : step.status === "error"
+                          ? "bg-rose-400"
+                          : "bg-violet-400 animate-pulse"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-mono font-medium text-zinc-200 shrink-0">
+                  {step.tool_name}
+                </span>
+                {step.args_summary && (
+                  <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+                    {step.args_summary}
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[0.6875rem] tabular-nums text-zinc-500 shrink-0">
+                {step.status === "paused"
+                  ? "waiting"
+                  : step.duration_ms != null
+                    ? formatDuration(step.duration_ms)
+                    : "…"}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {subagent.modified_files.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[0.625rem] font-mono uppercase tracking-wider text-zinc-500">
+            Modified:
+          </span>
+          {subagent.modified_files.map((file) => (
+            <span
+              key={file}
+              className="px-1.5 py-0.5 rounded-md border border-zinc-800 bg-zinc-950 font-mono text-[0.6875rem] text-zinc-300"
+            >
+              {file}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {subagent.summary_output && (
+        <div
+          className={`rounded-lg border p-2.5 leading-relaxed whitespace-pre-wrap break-words ${
+            subagent.status === "succeeded"
+              ? "border-emerald-400/35 bg-emerald-500/10 text-zinc-100"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+          }`}
+        >
+          <span
+            className={`font-mono font-semibold mr-1.5 ${
+              subagent.status === "succeeded"
+                ? "text-emerald-300"
+                : "text-rose-300"
+            }`}
+          >
+            Result:
+          </span>
+          {subagent.summary_output}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface ActivityPanelProps {
   items: ActivityStepItem[];
   isRunning?: boolean;
   defaultOpen?: boolean;
+  onCancelSubagent?: (subagentId: string) => void | Promise<void>;
 }
 
 export function ActivityPanel({
   items,
   isRunning = false,
   defaultOpen = false,
+  onCancelSubagent,
 }: ActivityPanelProps) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [expandedItemIds, setExpandedItemIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [cancellingSubagentIds, setCancellingSubagentIds] = useState<
     Record<string, boolean>
   >({});
 
@@ -475,6 +590,8 @@ export function ActivityPanel({
 
   const isSingle = items.length === 1;
   const single = isSingle ? items[0] : null;
+  const singleSubagent =
+    single && single.kind === "tool" ? single.item.subagent ?? null : null;
 
   const thoughtSteps = items.filter(
     (s): s is Extract<ActivityStepItem, { kind: "thought" }> =>
@@ -485,11 +602,25 @@ export function ActivityPanel({
   );
   const toolItems = toolSteps.map((s) => s.item);
 
+  const activeSubagentSteps = toolSteps.filter(
+    (s) => s.item.subagent && isSubagentActive(s.item.subagent),
+  );
+  const pausedSubagentCount = activeSubagentSteps.filter(
+    (s) => s.item.subagent?.status === "paused_approval",
+  ).length;
+  const runningSubagentCount = activeSubagentSteps.length - pausedSubagentCount;
+
   const skillCount = toolItems.filter((i) => i.is_skill).length;
   const nonSkillToolCount = toolItems.length - skillCount;
-  const failedCount = toolItems.filter((i) => i.status === "failed").length;
+  const failedCount = toolItems.filter((i) => {
+    if (i.subagent) {
+      return i.subagent.status === "failed" || i.subagent.status === "cancelled";
+    }
+    return i.status === "failed";
+  }).length;
   const totalDurationMs = toolItems.reduce(
-    (sum, item) => sum + (item.duration_ms ?? 0),
+    (sum, item) =>
+      sum + (item.subagent ? item.subagent.duration_ms : (item.duration_ms ?? 0)),
     0,
   );
 
@@ -501,7 +632,24 @@ export function ActivityPanel({
     .find((t) => t.isStreaming);
 
   const isActive =
-    isRunning || Boolean(runningTool) || Boolean(streamingThought);
+    isRunning ||
+    Boolean(runningTool) ||
+    Boolean(streamingThought) ||
+    activeSubagentSteps.length > 0;
+
+  const handleCancelSubagent = async (subagentId: string) => {
+    if (!onCancelSubagent || cancellingSubagentIds[subagentId]) return;
+    setCancellingSubagentIds((prev) => ({ ...prev, [subagentId]: true }));
+    try {
+      await onCancelSubagent(subagentId);
+    } finally {
+      setCancellingSubagentIds((prev) => {
+        const next = { ...prev };
+        delete next[subagentId];
+        return next;
+      });
+    }
+  };
 
   // Single-item inspection metadata
   const singleToolParsedArgs =
@@ -515,7 +663,8 @@ export function ActivityPanel({
   );
   const singleToolHasDetails =
     single?.kind === "tool"
-      ? (Boolean(single.item.arguments_json) &&
+      ? Boolean(single.item.subagent) ||
+        (Boolean(single.item.arguments_json) &&
           single.item.arguments_json !== "{}") ||
         Boolean(single.item.output_preview)
       : false;
@@ -560,19 +709,130 @@ export function ActivityPanel({
     setExpandedItemIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const containerToneClass = isActive
-    ? "border-violet-400/35 bg-violet-500/10"
-    : failedCount > 0
+  const containerToneClass =
+    pausedSubagentCount > 0
       ? "border-amber-400/35 bg-amber-500/10"
-      : "border-zinc-800/90 bg-zinc-900/55";
+      : isActive
+        ? "border-violet-400/35 bg-violet-500/10"
+        : failedCount > 0
+          ? "border-amber-400/35 bg-amber-500/10"
+          : "border-zinc-800/90 bg-zinc-900/55";
 
   const headerHoverClass = canToggle
-    ? isActive
-      ? "cursor-pointer hover:bg-violet-500/10"
-      : failedCount > 0
-        ? "cursor-pointer hover:bg-amber-500/10"
-        : "cursor-pointer hover:bg-zinc-900/80"
+    ? pausedSubagentCount > 0
+      ? "cursor-pointer hover:bg-amber-500/10"
+      : isActive
+        ? "cursor-pointer hover:bg-violet-500/10"
+        : failedCount > 0
+          ? "cursor-pointer hover:bg-amber-500/10"
+          : "cursor-pointer hover:bg-zinc-900/80"
     : "cursor-default";
+
+  const renderSubagentRow = (
+    stepId: string,
+    sa: SubagentRun,
+  ) => {
+    const isExpanded = !!expandedItemIds[stepId];
+    const active = isSubagentActive(sa);
+    const turnsText =
+      sa.turns_used > 0
+        ? active
+          ? `T${sa.turns_used}`
+          : `${sa.turns_used} ${sa.turns_used === 1 ? "turn" : "turns"}`
+        : null;
+
+    return (
+      <div key={stepId} className="px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            onClick={() => toggleItem(stepId)}
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-left text-xs py-0.5 rounded px-1 cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100 transition"
+          >
+            {active ? (
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${subagentStatusDotClass(sa.status)}`}
+                aria-hidden="true"
+              />
+            ) : sa.status === "succeeded" ? (
+              <CheckCircle2
+                className="h-3 w-3 text-emerald-400 shrink-0"
+                aria-hidden="true"
+              />
+            ) : (
+              <XCircle
+                className="h-3 w-3 text-rose-400 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+            <span className="font-mono text-[0.6875rem] font-medium text-zinc-200 shrink-0">
+              subagent
+            </span>
+            <span className="px-1.5 rounded border border-violet-400/35 bg-violet-500/15 font-mono text-[0.625rem] leading-4 text-violet-200 shrink-0">
+              {sa.role}
+            </span>
+            <span
+              className={`px-1.5 rounded border font-mono text-[0.625rem] leading-4 shrink-0 ${
+                sa.mode === "write"
+                  ? "border-amber-400/35 bg-amber-500/15 text-amber-200"
+                  : "border-emerald-400/35 bg-emerald-500/15 text-emerald-200"
+              }`}
+            >
+              {sa.mode === "write" ? "write" : "read-only"}
+            </span>
+            <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+              {sa.status === "paused_approval"
+                ? `paused for approval · ${sa.route_label}`
+                : sa.route_label}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
+            {sa.status === "cancelled" ? (
+              <span className="text-rose-300">cancelled</span>
+            ) : (
+              <span className="tabular-nums text-zinc-400">
+                {turnsText ? `${turnsText} · ` : ""}
+                {formatDuration(sa.duration_ms)}
+              </span>
+            )}
+            {active && onCancelSubagent && (
+              <button
+                type="button"
+                disabled={Boolean(cancellingSubagentIds[sa.id])}
+                onClick={() => void handleCancelSubagent(sa.id)}
+                aria-label={`Cancel subagent ${sa.role}`}
+                title={`Cancel ${sa.role}`}
+                className="touch-target inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-sans font-medium transition disabled:opacity-50"
+              >
+                <Square className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>Cancel</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={isExpanded ? `Collapse ${sa.role} trace` : `Expand ${sa.role} trace`}
+              onClick={() => toggleItem(stepId)}
+              className="p-0.5 text-zinc-500 hover:text-zinc-300 transition"
+            >
+              {isExpanded ? (
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {isExpanded && (
+          <div className="mt-1.5 mb-1 ml-5">
+            <SubagentDetails subagent={sa} />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // Header left content (shared full-width structure for single & multi)
   const renderHeaderContent = () => {
@@ -620,6 +880,50 @@ export function ActivityPanel({
 
     if (isSingle && single?.kind === "tool") {
       const item = single.item;
+      if (item.subagent) {
+        const sa = item.subagent;
+        const active = isSubagentActive(sa);
+        return (
+          <div className="flex items-center gap-1.5 min-w-0">
+            {active ? (
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${subagentStatusDotClass(sa.status)}`}
+                aria-hidden="true"
+              />
+            ) : sa.status === "succeeded" ? (
+              <CheckCircle2
+                className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+                aria-hidden="true"
+              />
+            ) : (
+              <XCircle
+                className="h-3.5 w-3.5 text-rose-400 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+            <span className="font-mono text-[0.75rem] font-medium text-zinc-200 shrink-0">
+              subagent
+            </span>
+            <span className="px-1.5 rounded border border-violet-400/35 bg-violet-500/15 font-mono text-[0.625rem] leading-4 text-violet-200 shrink-0">
+              {sa.role}
+            </span>
+            <span
+              className={`px-1.5 rounded border font-mono text-[0.625rem] leading-4 shrink-0 ${
+                sa.mode === "write"
+                  ? "border-amber-400/35 bg-amber-500/15 text-amber-200"
+                  : "border-emerald-400/35 bg-emerald-500/15 text-emerald-200"
+              }`}
+            >
+              {sa.mode === "write" ? "write" : "read-only"}
+            </span>
+            <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+              {sa.status === "paused_approval"
+                ? `paused for approval · ${sa.route_label}`
+                : sa.route_label}
+            </span>
+          </div>
+        );
+      }
       const waitingNext = item.status !== "running" && isRunning;
       if (item.tool_name === "compact") {
         const meta = parseCompactionStartMeta(item.arguments_json);
@@ -793,6 +1097,33 @@ export function ActivityPanel({
       );
     }
 
+    if (activeSubagentSteps.length > 0) {
+      const statusLabel =
+        pausedSubagentCount > 0 && runningSubagentCount > 0
+          ? `${runningSubagentCount} subagent running · ${pausedSubagentCount} paused`
+          : pausedSubagentCount > 0
+            ? `${pausedSubagentCount} ${pausedSubagentCount === 1 ? "subagent" : "subagents"} paused for approval`
+            : `${runningSubagentCount} ${runningSubagentCount === 1 ? "subagent" : "subagents"} running…`;
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`h-2 w-2 rounded-full shrink-0 ${
+              pausedSubagentCount > 0
+                ? "bg-amber-400 animate-pulse"
+                : "bg-violet-400 animate-pulse"
+            }`}
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">
+            {statusLabel}
+          </span>
+          <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
+            ({countsSummary})
+          </span>
+        </div>
+      );
+    }
+
     if (streamingThought) {
       const snippet = summarizeThought(streamingThought.text, true);
       return (
@@ -873,14 +1204,18 @@ export function ActivityPanel({
     <div
       className={`my-0.5 w-full rounded-xl border overflow-hidden transition-colors ${containerToneClass}`}
     >
-      <button
-        type="button"
-        disabled={!canToggle}
-        aria-expanded={canToggle ? isOpen : undefined}
-        onClick={() => canToggle && setUserOpen(!isOpen)}
+      <div
         className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${headerHoverClass}`}
       >
-        <div className="min-w-0 flex-1">{renderHeaderContent()}</div>
+        <button
+          type="button"
+          disabled={!canToggle}
+          aria-expanded={canToggle ? isOpen : undefined}
+          onClick={() => canToggle && setUserOpen(!isOpen)}
+          className="min-w-0 flex-1 text-left flex items-center gap-2"
+        >
+          <div className="min-w-0 flex-1">{renderHeaderContent()}</div>
+        </button>
 
         <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
           {isSingle && single?.kind === "session_context" && (
@@ -893,21 +1228,62 @@ export function ActivityPanel({
               {failedCount} failed
             </span>
           )}
-          {totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>}
-          {canToggle &&
-            (isOpen ? (
-              <ChevronDown
-                className="h-3.5 w-3.5 text-zinc-500"
-                aria-hidden="true"
-              />
-            ) : (
-              <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500"
-                aria-hidden="true"
-              />
-            ))}
+          {singleSubagent ? (
+            <>
+              {singleSubagent.status === "cancelled" ? (
+                <span className="text-rose-300">cancelled</span>
+              ) : (
+                <span className="tabular-nums text-zinc-400">
+                  {singleSubagent.turns_used > 0
+                    ? `${isSubagentActive(singleSubagent) ? `T${singleSubagent.turns_used}` : `${singleSubagent.turns_used} ${singleSubagent.turns_used === 1 ? "turn" : "turns"}`} · `
+                    : ""}
+                  {formatDuration(singleSubagent.duration_ms)}
+                </span>
+              )}
+              {isSubagentActive(singleSubagent) && onCancelSubagent && (
+                <button
+                  type="button"
+                  disabled={Boolean(cancellingSubagentIds[singleSubagent.id])}
+                  onClick={() => void handleCancelSubagent(singleSubagent.id)}
+                  aria-label={`Cancel subagent ${singleSubagent.role}`}
+                  title={`Cancel ${singleSubagent.role}`}
+                  className="touch-target inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-sans font-medium transition disabled:opacity-50"
+                >
+                  <Square className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </>
+          ) : (
+            totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>
+          )}
+          {canToggle && (
+            <button
+              type="button"
+              aria-label={isOpen ? "Collapse activity details" : "Expand activity details"}
+              onClick={() => setUserOpen(!isOpen)}
+              className="p-0.5 text-zinc-500 hover:text-zinc-300 transition"
+            >
+              {isOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
         </div>
-      </button>
+      </div>
+
+      {/* Active subagent rows stay directly visible underneath the collapsed pill while running */}
+      {!isOpen && !isSingle && activeSubagentSteps.length > 0 && (
+        <div className="border-t border-zinc-800/80 bg-zinc-950/65 divide-y divide-zinc-800/60">
+          {activeSubagentSteps.map((step) =>
+            step.item.subagent
+              ? renderSubagentRow(step.id, step.item.subagent)
+              : null,
+          )}
+        </div>
+      )}
 
       {/* Expanded body */}
       {isOpen && (
@@ -926,7 +1302,9 @@ export function ActivityPanel({
 
           {isSingle && single?.kind === "tool" && (
             <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5">
-              {single.item.tool_name === "compact" ? (
+              {single.item.subagent ? (
+                <SubagentDetails subagent={single.item.subagent} />
+              ) : single.item.tool_name === "compact" ? (
                 <CompactionDetails item={single.item} />
               ) : (
                 <ToolCallDetails item={single.item} />
@@ -1037,6 +1415,9 @@ export function ActivityPanel({
                 }
 
                 const item = step.item;
+                if (item.subagent) {
+                  return renderSubagentRow(step.id, item.subagent);
+                }
                 if (item.tool_name === "compact") {
                   const meta = parseCompactionStartMeta(item.arguments_json);
                   const report = parseCompactionReport(item.output_preview);
@@ -1236,18 +1617,21 @@ export interface ToolCallsPanelProps {
   items: LiveToolCallItem[];
   isRunning?: boolean;
   defaultOpen?: boolean;
+  onCancelSubagent?: (subagentId: string) => void | Promise<void>;
 }
 
 export function ToolCallsPanel({
   items,
   isRunning = false,
   defaultOpen = false,
+  onCancelSubagent,
 }: ToolCallsPanelProps) {
   return (
     <ActivityPanel
       items={items.map((item) => ({ kind: "tool", id: item.id, item }))}
       isRunning={isRunning}
       defaultOpen={defaultOpen}
+      onCancelSubagent={onCancelSubagent}
     />
   );
 }

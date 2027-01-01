@@ -5,6 +5,7 @@ import type {
   LiveToolCallItem,
   MeshLiveChatEvent,
   SessionContextSnapshot,
+  SubagentRun,
   ToolInvocationRecord,
 } from "./types";
 import { toLiveToolCallItem } from "./components/ToolCallsPanel";
@@ -353,7 +354,83 @@ type RawChronologicalEvent =
       createdAt: string;
       id: string;
       record: ToolInvocationRecord;
+    }
+  | {
+      kind: "subagent";
+      tsMs: number;
+      createdAt: string;
+      id: string;
+      subagent: SubagentRun;
     };
+
+export function extractSubagentIdFromToolOutput(
+  outputPreview?: string | null,
+): string | null {
+  if (!outputPreview) return null;
+  try {
+    const parsed = JSON.parse(outputPreview);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.subagent_id === "string" &&
+      parsed.subagent_id.trim()
+    ) {
+      return parsed.subagent_id.trim();
+    }
+  } catch {
+    // Not JSON or truncated — fall back to regex match for `"subagent_id": "sa-..."`
+    const m = outputPreview.match(/"subagent_id"\s*:\s*"([^"]+)"/);
+    if (m && m[1]?.trim()) return m[1].trim();
+  }
+  return null;
+}
+
+function extractSubagentRoleFromArgs(argsJson?: string | null): string | null {
+  if (!argsJson) return null;
+  try {
+    const parsed = JSON.parse(argsJson);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.role === "string" &&
+      parsed.role.trim()
+    ) {
+      return parsed.role.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function subagentRunToToolCallItem(sa: SubagentRun): LiveToolCallItem {
+  return {
+    id: `subagent-run-${sa.id}`,
+    tool_name: "subagent",
+    arguments_json: JSON.stringify({
+      role: sa.role,
+      task: sa.task,
+      mode: sa.mode,
+    }),
+    output_preview: sa.summary_output ?? "",
+    status:
+      sa.status === "running" || sa.status === "paused_approval"
+        ? "running"
+        : sa.status === "succeeded"
+          ? "succeeded"
+          : "failed",
+    duration_ms: sa.duration_ms,
+    modified_files: sa.modified_files,
+    subagent: sa,
+  };
+}
+
+export interface BuildOrchestrateTimelineOptions {
+  /** Subagent IDs currently attached to the live streaming turn so they are not duplicated. */
+  excludeSubagentIds?: ReadonlySet<string>;
+  /** True while a live streaming turn is active; avoids inserting active orphan runs into persisted turns. */
+  isGenerating?: boolean;
+}
 
 function compareChronological(
   a: RawChronologicalEvent,
@@ -370,14 +447,19 @@ function compareChronological(
 }
 
 /**
- * Interleaves persisted messages and tool invocations chronologically.
- * Consecutive tool calls are grouped into a single `tools` block; any assistant
- * text emitted between tool batches splits them into separate interleaved blocks
- * within the same assistant turn.
+ * Interleaves persisted messages, tool invocations, and subagent runs strictly chronologically.
+ *
+ * Architectural invariant: every tool call and subagent MUST appear at the exact point in the
+ * turn where it was invoked — never pinned after prose or at the bottom of a turn/chat.
+ * Consecutive tool calls (including nested subagent calls) are grouped into a single `tools`
+ * block; any assistant text emitted between tool batches splits them into separate interleaved
+ * blocks within the same assistant turn.
  */
 export function buildOrchestrateTimeline(
   messages: AgentMessage[],
   toolInvocations: ToolInvocationRecord[],
+  subagents: SubagentRun[] = [],
+  options?: BuildOrchestrateTimelineOptions,
 ): OrchestrateTimelineItem[] {
   const events: RawChronologicalEvent[] = [];
 
@@ -391,6 +473,50 @@ export function buildOrchestrateTimeline(
     });
   }
 
+  // Link each `subagent` tool invocation to its matching `SubagentRun` by `subagent_id`
+  // (falling back to role + closest timestamp if the receipt was truncated/legacy).
+  const subagentById = new Map<string, SubagentRun>();
+  for (const sa of subagents) {
+    subagentById.set(sa.id, sa);
+  }
+  const matchedSubagentIds = new Set<string>();
+  const toolSubagentMap = new Map<string, SubagentRun>();
+
+  for (const record of toolInvocations) {
+    if (record.tool_name !== "subagent") continue;
+    const sid = extractSubagentIdFromToolOutput(record.output_preview);
+    if (sid && subagentById.has(sid) && !matchedSubagentIds.has(sid)) {
+      const sa = subagentById.get(sid)!;
+      toolSubagentMap.set(record.id, sa);
+      matchedSubagentIds.add(sid);
+    }
+  }
+
+  // Secondary fallback for any `subagent` tool record without an exact `subagent_id` match.
+  for (const record of toolInvocations) {
+    if (record.tool_name !== "subagent" || toolSubagentMap.has(record.id)) {
+      continue;
+    }
+    const role = extractSubagentRoleFromArgs(record.arguments_json);
+    const recTs = Date.parse(record.created_at) || 0;
+    let best: SubagentRun | null = null;
+    let bestDiff = 15_000;
+    for (const sa of subagents) {
+      if (matchedSubagentIds.has(sa.id)) continue;
+      if (role && sa.role !== role) continue;
+      const saTs = Date.parse(sa.created_at) || 0;
+      const diff = Math.abs(saTs - recTs);
+      if (diff <= bestDiff) {
+        best = sa;
+        bestDiff = diff;
+      }
+    }
+    if (best) {
+      toolSubagentMap.set(record.id, best);
+      matchedSubagentIds.add(best.id);
+    }
+  }
+
   for (const record of toolInvocations) {
     events.push({
       kind: "tool",
@@ -398,6 +524,26 @@ export function buildOrchestrateTimeline(
       createdAt: record.created_at,
       id: record.id,
       record,
+    });
+  }
+
+  // Any remaining unmatched subagent run (e.g. legacy DB row without a tool invocation record)
+  // is still inserted chronologically by `created_at` so it never floats to the bottom.
+  for (const sa of subagents) {
+    if (matchedSubagentIds.has(sa.id)) continue;
+    if (options?.excludeSubagentIds?.has(sa.id)) continue;
+    if (
+      options?.isGenerating &&
+      (sa.status === "running" || sa.status === "paused_approval")
+    ) {
+      continue;
+    }
+    events.push({
+      kind: "subagent",
+      tsMs: Date.parse(sa.created_at) || 0,
+      createdAt: sa.created_at,
+      id: sa.id,
+      subagent: sa,
     });
   }
 
@@ -447,7 +593,10 @@ export function buildOrchestrateTimeline(
         hasMessageHeader: true,
         blocks: [textBlock],
       });
-    } else if (evt.record.tool_name === SESSION_CONTEXT_TOOL_NAME) {
+    } else if (
+      evt.kind === "tool" &&
+      evt.record.tool_name === SESSION_CONTEXT_TOOL_NAME
+    ) {
       const snapshot = parseSessionContextSnapshot(evt.record.arguments_json);
       if (!snapshot) continue;
       const ctxBlock: AssistantTimelineBlock = {
@@ -470,7 +619,16 @@ export function buildOrchestrateTimeline(
         });
       }
     } else {
-      const item = toLiveToolCallItem(evt.record);
+      const item: LiveToolCallItem =
+        evt.kind === "subagent"
+          ? subagentRunToToolCallItem(evt.subagent)
+          : (() => {
+              const base = toLiveToolCallItem(evt.record);
+              const linked = toolSubagentMap.get(evt.record.id);
+              return linked ? { ...base, subagent: linked } : base;
+            })();
+      const eventId = evt.kind === "subagent" ? `sa-${evt.subagent.id}` : evt.record.id;
+      const createdAt = evt.createdAt;
       const last = timeline[timeline.length - 1];
       if (last && last.kind === "assistant_turn") {
         const lastBlock = last.blocks[last.blocks.length - 1];
@@ -479,22 +637,22 @@ export function buildOrchestrateTimeline(
         } else {
           last.blocks.push({
             kind: "tools",
-            id: `tools-${evt.record.id}`,
+            id: `tools-${eventId}`,
             items: [item],
           });
         }
       } else {
         timeline.push({
           kind: "assistant_turn",
-          id: `turn-tools-${evt.record.id}`,
+          id: `turn-tools-${eventId}`,
           sender_role: "conductor",
           sender_node_id: null,
-          created_at: evt.record.created_at,
+          created_at: createdAt,
           hasMessageHeader: false,
           blocks: [
             {
               kind: "tools",
-              id: `tools-${evt.record.id}`,
+              id: `tools-${eventId}`,
               items: [item],
             },
           ],
@@ -576,13 +734,79 @@ export function condenseTimelineBlocks(
 }
 
 /**
+ * Collects the IDs of `SubagentRun`s that are linked to `subagent` tool calls inside
+ * `liveBlocks` so persisted turns don't duplicate them while the turn is streaming.
+ */
+export function collectLiveSubagentIds(
+  blocks: LiveStreamBlock[],
+  subagents: SubagentRun[],
+): Set<string> {
+  const matched = new Set<string>();
+  if (subagents.length === 0) return matched;
+  const byId = new Map(subagents.map((sa) => [sa.id, sa]));
+
+  for (const block of blocks) {
+    if (block.kind !== "tools") continue;
+    for (const item of block.items) {
+      if (item.tool_name !== "subagent") continue;
+      const sid = extractSubagentIdFromToolOutput(item.output_preview);
+      if (sid && byId.has(sid)) {
+        matched.add(sid);
+      }
+    }
+  }
+  return matched;
+}
+
+/**
  * Condenses consecutive thought segments and tool invocations inside a live
  * streaming turn into unified chronological `activity` blocks while keeping
- * visible markdown prose inline.
+ * visible markdown prose inline and linking any `subagent` tool calls to their
+ * live `SubagentRun` records.
  */
 export function condenseLiveStreamBlocks(
   blocks: LiveStreamBlock[],
+  subagents: SubagentRun[] = [],
+  unmatchedActiveSubagents: SubagentRun[] = [],
 ): CondensedTurnBlock[] {
+  const byId = new Map(subagents.map((sa) => [sa.id, sa]));
+  const matchedIds = new Set<string>();
+  const itemToSubagent = new Map<string, SubagentRun>();
+
+  // Pass 1: exact match by `subagent_id` in the tool receipt.
+  for (const block of blocks) {
+    if (block.kind !== "tools") continue;
+    for (const item of block.items) {
+      if (item.tool_name !== "subagent") continue;
+      const sid = extractSubagentIdFromToolOutput(item.output_preview);
+      if (sid && byId.has(sid) && !matchedIds.has(sid)) {
+        itemToSubagent.set(item.id, byId.get(sid)!);
+        matchedIds.add(sid);
+      }
+    }
+  }
+
+  // Pass 2: match in-flight `subagent` tool calls (before receipt arrives) by role.
+  for (const block of blocks) {
+    if (block.kind !== "tools") continue;
+    for (const item of block.items) {
+      if (item.tool_name !== "subagent" || itemToSubagent.has(item.id)) {
+        continue;
+      }
+      const role = extractSubagentRoleFromArgs(item.arguments_json);
+      const candidate = subagents.find(
+        (sa) =>
+          !matchedIds.has(sa.id) &&
+          (sa.status === "running" || sa.status === "paused_approval") &&
+          (!role || sa.role === role),
+      );
+      if (candidate) {
+        itemToSubagent.set(item.id, candidate);
+        matchedIds.add(candidate.id);
+      }
+    }
+  }
+
   const out: CondensedTurnBlock[] = [];
   for (let idx = 0; idx < blocks.length; idx += 1) {
     const block = blocks[idx];
@@ -594,7 +818,12 @@ export function condenseLiveStreamBlocks(
       });
     } else if (block.kind === "tools") {
       for (const item of block.items) {
-        pushActivityStep(out, { kind: "tool", id: item.id, item });
+        const linked = itemToSubagent.get(item.id);
+        pushActivityStep(out, {
+          kind: "tool",
+          id: item.id,
+          item: linked ? { ...item, subagent: linked } : item,
+        });
       }
     } else {
       const isLiveTrailingBlock = idx === blocks.length - 1;
@@ -606,5 +835,41 @@ export function condenseLiveStreamBlocks(
       );
     }
   }
+
+  // Fallback for active subagents whose live tool_start event wasn't captured (e.g. mid-turn reconnect):
+  // insert them BEFORE any trailing prose so execution artifacts never appear below final prose.
+  const orphanActives = unmatchedActiveSubagents.filter(
+    (sa) => !matchedIds.has(sa.id),
+  );
+  if (orphanActives.length > 0) {
+    const syntheticSteps: ActivityStepItem[] = orphanActives.map((sa) => ({
+      kind: "tool",
+      id: `subagent-run-${sa.id}`,
+      item: subagentRunToToolCallItem(sa),
+    }));
+    const lastBlock = out[out.length - 1];
+    if (lastBlock && lastBlock.kind === "activity") {
+      lastBlock.items.push(...syntheticSteps);
+    } else if (lastBlock && lastBlock.kind === "prose") {
+      // Insert strictly before trailing prose
+      const prevBlock = out[out.length - 2];
+      if (prevBlock && prevBlock.kind === "activity") {
+        prevBlock.items.push(...syntheticSteps);
+      } else {
+        out.splice(out.length - 1, 0, {
+          kind: "activity",
+          id: `activity-subagents-${orphanActives[0].id}`,
+          items: syntheticSteps,
+        });
+      }
+    } else {
+      out.push({
+        kind: "activity",
+        id: `activity-subagents-${orphanActives[0].id}`,
+        items: syntheticSteps,
+      });
+    }
+  }
+
   return out;
 }
