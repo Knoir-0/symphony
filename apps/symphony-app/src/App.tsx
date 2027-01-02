@@ -4187,41 +4187,43 @@ export default function App() {
         >
           <div className="flex flex-col min-h-0 flex-1">
             {/* Brand Header */}
-            <header className="safe-top pb-3 px-4 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                  <SymphonyMark className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
-                    Symphony
+            <header className="safe-top pb-2.5 px-4 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur shrink-0">
+              <div className="min-h-11 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                    <SymphonyMark className="h-[18px] w-[18px]" aria-hidden="true" />
                   </div>
-                  <div className="text-[0.6875rem] text-violet-300 truncate">
-                    {mobileSectionSubtitle}
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+                      Symphony
+                    </div>
+                    <div className="text-[0.6875rem] text-violet-300 leading-tight mt-0.5 truncate">
+                      {mobileSectionSubtitle}
+                    </div>
                   </div>
                 </div>
+                {isDeviceComputing && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigateFromMobileDrawer(
+                        isServingRemoteCompute ? "mesh" : "orchestrate",
+                      )
+                    }
+                    className={`touch-target inline-flex items-center gap-1.5 min-h-9 px-2.5 py-1.5 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
+                      isServingRemoteCompute
+                        ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
+                        : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                    }`}
+                  >
+                    <StatusDot
+                      tone={isServingRemoteCompute ? "violet" : "emerald"}
+                      pulse
+                    />
+                    {isServingRemoteCompute ? "Serving" : "Computing"}
+                  </button>
+                )}
               </div>
-              {isDeviceComputing && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigateFromMobileDrawer(
-                      isServingRemoteCompute ? "mesh" : "orchestrate",
-                    )
-                  }
-                  className={`touch-target inline-flex items-center gap-1.5 min-h-9 px-2.5 py-1.5 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
-                    isServingRemoteCompute
-                      ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                      : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
-                  }`}
-                >
-                  <StatusDot
-                    tone={isServingRemoteCompute ? "violet" : "emerald"}
-                    pulse
-                  />
-                  {isServingRemoteCompute ? "Serving" : "Computing"}
-                </button>
-              )}
             </header>
 
             {/* Scrollable Primary Navigation (Exact Desktop Order, Rail-Style Drill-In) */}
