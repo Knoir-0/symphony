@@ -1046,8 +1046,20 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     [executeSlashCommand, onSetPromptInput],
   );
 
+  const [manualComposerHeight, setManualComposerHeight] = useState<
+    number | null
+  >(null);
+  const [isResizingComposer, setIsResizingComposer] = useState(false);
+  const composerResizeStateRef = useRef<{
+    startY: number;
+    startHeight: number;
+  } | null>(null);
+  const lastComposerHeightRef = useRef<number>(0);
+  const lastComposerWidthRef = useRef<number>(0);
+
   const handleSubmitComposer = useCallback(() => {
     setModePopoverOpen(false);
+    setManualComposerHeight(null);
     if (promptInput.trim().startsWith("/")) {
       void executeSlashCommand(promptInput).then((handled) => {
         if (!handled) {
@@ -1704,6 +1716,159 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     status.android_runtime != null ||
     (typeof navigator !== "undefined" &&
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
+
+  const getComposerHeightBounds = useCallback(() => {
+    const baseAutoMax = isMobileHost ? 100 : 140;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 820;
+    const viewportAutoCap = vh > 0 ? Math.floor(vh * 0.25) : baseAutoMax;
+    const autoMax = Math.max(40, Math.min(baseAutoMax, viewportAutoCap));
+    const manualMin = 28;
+    const manualMax = Math.max(
+      autoMax,
+      Math.min(480, vh > 0 ? Math.floor(vh * 0.5) : 400),
+    );
+    return { autoMax, manualMin, manualMax };
+  }, [isMobileHost]);
+
+  const syncPromptTextareaHeight = useCallback(() => {
+    const el = promptTextareaRef.current;
+    if (!el) return;
+
+    const { autoMax, manualMin, manualMax } = getComposerHeightBounds();
+    let nextHeight: number;
+    let shouldScroll: boolean;
+
+    if (manualComposerHeight !== null) {
+      nextHeight = Math.max(manualMin, Math.min(manualMax, manualComposerHeight));
+      el.style.height = `${nextHeight}px`;
+      shouldScroll = el.scrollHeight > nextHeight + 1;
+    } else {
+      el.style.height = "auto";
+      const scrollH = el.scrollHeight;
+      nextHeight = Math.min(scrollH, autoMax);
+      el.style.height = `${nextHeight}px`;
+      shouldScroll = scrollH > autoMax;
+    }
+
+    el.style.overflowY = shouldScroll ? "auto" : "hidden";
+
+    if (
+      lastComposerHeightRef.current > 0 &&
+      Math.abs(nextHeight - lastComposerHeightRef.current) >= 1 &&
+      shouldAutoScrollRef.current
+    ) {
+      scrollMessagesToBottom();
+    }
+    lastComposerHeightRef.current = nextHeight;
+  }, [
+    getComposerHeightBounds,
+    manualComposerHeight,
+    promptTextareaRef,
+    scrollMessagesToBottom,
+  ]);
+
+  useLayoutEffect(() => {
+    syncPromptTextareaHeight();
+  }, [promptInput, syncPromptTextareaHeight]);
+
+  useEffect(() => {
+    const el = promptTextareaRef.current;
+    if (!el) return;
+
+    lastComposerWidthRef.current = Math.round(el.clientWidth);
+
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            const nextWidth = Math.round(el.clientWidth);
+            if (nextWidth !== lastComposerWidthRef.current) {
+              lastComposerWidthRef.current = nextWidth;
+              syncPromptTextareaHeight();
+            }
+          })
+        : null;
+    observer?.observe(el);
+
+    const handleWindowResize = () => syncPromptTextareaHeight();
+    window.addEventListener("resize", handleWindowResize);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", handleWindowResize);
+    };
+  }, [promptTextareaRef, syncPromptTextareaHeight]);
+
+  const handleComposerResizePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      const el = promptTextareaRef.current;
+      if (!el) return;
+      e.preventDefault();
+      composerResizeStateRef.current = {
+        startY: e.clientY,
+        startHeight: el.getBoundingClientRect().height,
+      };
+      setIsResizingComposer(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported in this WebView.
+      }
+    },
+    [promptTextareaRef],
+  );
+
+  const handleComposerResizePointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = composerResizeStateRef.current;
+      if (!drag) return;
+      const { manualMin, manualMax } = getComposerHeightBounds();
+      const deltaY = drag.startY - e.clientY;
+      const nextHeight = Math.round(
+        Math.max(manualMin, Math.min(manualMax, drag.startHeight + deltaY)),
+      );
+      setManualComposerHeight(nextHeight);
+    },
+    [getComposerHeightBounds],
+  );
+
+  const handleComposerResizePointerUp = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!composerResizeStateRef.current) return;
+      composerResizeStateRef.current = null;
+      setIsResizingComposer(false);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors.
+      }
+    },
+    [],
+  );
+
+  const handleComposerResizeKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "Home" || e.key === "0") {
+        e.preventDefault();
+        setManualComposerHeight(null);
+        return;
+      }
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      const el = promptTextareaRef.current;
+      const currentHeight =
+        manualComposerHeight ??
+        (el ? Math.round(el.getBoundingClientRect().height) : 28);
+      const { manualMin, manualMax } = getComposerHeightBounds();
+      const step = e.key === "ArrowUp" ? 16 : -16;
+      setManualComposerHeight(
+        Math.max(manualMin, Math.min(manualMax, currentHeight + step)),
+      );
+    },
+    [getComposerHeightBounds, manualComposerHeight, promptTextareaRef],
+  );
   const isAndroidWorkspaceActive = isAndroidHostedWorkspace(activeProject);
   const modeDisplayLabel =
     composeMode === "agent"
@@ -2875,11 +3040,35 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <div
                 aria-hidden="true"
                 className={`pointer-events-none absolute inset-0 rounded-[22px] border bg-zinc-900/90 sm:shadow-lg sm:shadow-black/25 group-focus-within/composer:border-violet-500/70 group-focus-within/composer:ring-1 group-focus-within/composer:ring-violet-500/25 transition ${
-                  isDraggingFiles
+                  isDraggingFiles || isResizingComposer
                     ? "border-violet-400 ring-2 ring-violet-500/35"
                     : "border-zinc-800/90"
                 }`}
               />
+              {/* Top-edge manual resize handle */}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize message input"
+                tabIndex={0}
+                title="Drag to resize · Double-click to reset"
+                onPointerDown={handleComposerResizePointerDown}
+                onPointerMove={handleComposerResizePointerMove}
+                onPointerUp={handleComposerResizePointerUp}
+                onPointerCancel={handleComposerResizePointerUp}
+                onDoubleClick={() => setManualComposerHeight(null)}
+                onKeyDown={handleComposerResizeKeyDown}
+                className="group/resize absolute -top-2 left-6 right-6 z-10 h-4 flex items-center justify-center cursor-ns-resize touch-none focus:outline-none"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1 w-9 rounded-full transition-colors ${
+                    isResizingComposer
+                      ? "bg-violet-400"
+                      : "bg-zinc-700/70 group-hover/resize:bg-violet-400 group-focus-visible/resize:bg-violet-400"
+                  }`}
+                />
+              </div>
               <div className="relative">
               <input
                 ref={fileInputRef}
@@ -2953,7 +3142,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               {/* Prompt Textarea */}
               <textarea
                 ref={promptTextareaRef}
-                rows={2}
+                rows={1}
                 aria-label="Message input"
                 aria-describedby={
                   attachmentError || hasPendingMediaUnsupported
@@ -3040,7 +3229,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               ? `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""} (via ${onlineInferencePeers[0].display_name})…`
                               : `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""}…`
                 }
-                className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                className="w-full resize-none overflow-y-hidden bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
               {/* Mobile Single-Row Controls (< sm) */}
@@ -3121,7 +3310,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     {promptInput.trim() && (
                       <button
                         type="button"
-                        onClick={onSendPrompt}
+                        onClick={() => {
+                          setManualComposerHeight(null);
+                          onSendPrompt();
+                        }}
                         aria-label="Queue follow-up message"
                         title="Queue follow-up message"
                         className="h-10 px-3 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition"
@@ -3417,7 +3609,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       {promptInput.trim() && (
                         <button
                           type="button"
-                          onClick={onSendPrompt}
+                          onClick={() => {
+                            setManualComposerHeight(null);
+                            onSendPrompt();
+                          }}
                           className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
                         >
                           <Clock className="h-3.5 w-3.5" aria-hidden="true" />
