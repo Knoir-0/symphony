@@ -49,14 +49,14 @@ min_model_tier: small
 name: bug-hunter-debugger
 description: Systematically reproduce, root-cause, and fix software bugs, CI build/compile failures, lint errors, and regressions.
 domain: core_engineering
-tools: [files, file]
+tools: [files, file, subagent]
 auto_match: [bug, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
 
 1. **Trace Failure First**: Use `files` (`action: "grep"`) and `file` (`action: "read"`) to locate the exact error message, compiler diagnostic, or stack trace.
-2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Trace callers, state transitions, and related modules.
+2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Trace callers, state transitions, and related modules. For cross-layer bugs with multiple independent suspects, if `subagent` is available, spawn parallel `read_only` subagents to investigate competing hypotheses.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
 4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `file` (`action: "edit"`) to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
