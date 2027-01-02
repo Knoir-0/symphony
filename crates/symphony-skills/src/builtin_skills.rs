@@ -8,14 +8,14 @@ pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
 name: codebase-explorer
 description: Rapidly map an unfamiliar repository's architecture, entrypoints, data flow, and test harness.
 domain: core_engineering
-tools: [files, file, memory]
+tools: [files, file, memory, subagent]
 auto_match: [explore, architecture, understand codebase, codebase overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
 ---
 # Codebase Explorer Playbook
 
 1. **Map the Top-Level Layout**: Call `files` (`action: "list"`, path `.`) and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
-2. **Locate Entrypoints & Core Modules**: Use `files` (`action: "find"` and `"grep"`) to identify main binaries, services, routers, and domain models.
+2. **Locate Entrypoints & Core Modules**: Use `files` (`action: "find"` and `"grep"`) to identify main binaries, services, routers, and domain models. For large or multi-module repositories, if `subagent` is available, spawn parallel `read_only` subagents to inspect independent subsystems before synthesizing.
 3. **Trace Call Chains**: Use `files` (`action: "grep"`) on key symbols to follow request/data flow end-to-end.
 4. **Inspect Tests & Docs**: Check `README.md`, design docs, and test directories to understand conventions and verification commands.
 5. **Deliver a Crisp Brief**: Summarize exact file paths, line ranges, key interfaces, and the test command — never guess paths you did not inspect.
@@ -27,13 +27,13 @@ min_model_tier: small
 name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
-tools: [files, file, memory, memories]
+tools: [files, file, memory, memories, subagent]
 auto_match: [architect, proposal, spec, breakdown, implementation plan, architecture plan, design doc, design plan]
 min_model_tier: small
 ---
 # Implementation Planner Playbook
 
-1. **Inspect Before Proposing**: Use `files` (`action: "list"` / `"find"` / `"grep"`) and `file` (`action: "read"`) to verify every file path, type, and function signature you reference. Check `memories` (`list` on `plans/`, `designs/`, `context/`) for existing specs or repo invariants.
+1. **Inspect Before Proposing**: Use `files` (`action: "list"` / `"find"` / `"grep"`) and `file` (`action: "read"`) to verify every file path, type, and function signature you reference. Check `memories` (`list` on `plans/`, `designs/`, `context/`) for existing specs or repo invariants. For cross-cutting changes spanning multiple layers or modules, if `subagent` is available, spawn parallel `read_only` subagents to research independent areas first.
 2. **Scope the Change**: Identify the minimal set of files to create, modify, or delete, and note any backwards-compatibility or cross-crate impacts.
 3. **Structure the Plan**:
    - **Goal & Constraints**: 2-sentence summary of what changes and what stays untouched.
@@ -321,13 +321,13 @@ min_model_tier: small
 name: pr-code-reviewer
 description: Conduct a thorough, actionable code review of diffs focusing on correctness, edge cases, and maintainability.
 domain: quality_security
-tools: [file, files]
+tools: [file, files, subagent]
 auto_match: [code review, review diff, review pr, audit diff, check pr, inspect changes, review changes]
 min_model_tier: small
 ---
 # PR Code Reviewer Playbook
 
-1. **Inspect Modified Files**: Read every referenced or modified file with `file` (`action: "read"`) and search callers with `files` (`action: "grep"`).
+1. **Inspect Modified Files**: Read every referenced or modified file with `file` (`action: "read"`) and search callers with `files` (`action: "grep"`). For large multi-module diffs, if `subagent` is available, split the review across parallel `read_only` subagents by module or concern.
 2. **Check Correctness & Edge Cases**: Read surrounding context with `file` (`action: "read"`) for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
 3. **Verify Tests & Lints**: Note which test and lint commands should be run to confirm the changes pass cleanly.
 4. **Report Findings Clearly**: Categorize issues as **Blocker**, **Suggestion**, or **Nit** with exact `file:line` references.
@@ -339,14 +339,14 @@ min_model_tier: small
 name: security-auditor
 description: Audit code and diffs for injection, path traversal, auth bypass, secret leaks, and unsafe command execution.
 domain: quality_security
-tools: [files, file]
+tools: [files, file, subagent]
 auto_match: [security, vulnerability, security audit, auth bypass, injection, path traversal, tls, secret leak, cve, xss, csrf]
 min_model_tier: small
 ---
 # Security Auditor Playbook
 
 1. **Map Trust Boundaries**: Identify all external inputs (HTTP params, RPC payloads, file paths, env vars, subprocess args).
-2. **Check High-Risk Sinks**: Use `files` (`action: "grep"`) to inspect shell invocations (`Command::new`, `sh -c`, `exec`), path joins, SQL queries, deserialization, and crypto/TLS verification.
+2. **Check High-Risk Sinks**: Use `files` (`action: "grep"`) to inspect shell invocations (`Command::new`, `sh -c`, `exec`), path joins, SQL queries, deserialization, and crypto/TLS verification. For broad audits, if `subagent` is available, spawn parallel `read_only` subagents to audit distinct trust boundaries or sink classes.
 3. **Check for Secret Leaks**: Verify no hardcoded tokens, private keys, or credentials appear in code or diffs.
 4. **Deliver Actionable Remediations**: For every finding, cite `file:line`, explain the attack vector, and provide a concrete fix.
 "#,
