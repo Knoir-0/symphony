@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, HelpCircle, Send, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  HelpCircle,
+  Send,
+  X,
+} from "lucide-react";
 import type { GoalQuestion, GoalQuestionAnswerInput } from "../../types";
 
 interface QuestionDraft {
@@ -27,15 +36,17 @@ export function QuestionQueueCard({
 }: QuestionQueueCardProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const [collapsed, setCollapsed] = useState(false);
 
   const questionKey = useMemo(
     () => JSON.stringify(questions.map((q) => q.id)),
     [questions],
   );
 
-  // Reset active step and prune stale draft entries whenever the pending batch changes.
+  // Reset active step, expand, and prune stale draft entries whenever the pending batch changes.
   useEffect(() => {
     setActiveIndex(0);
+    setCollapsed(false);
     const validIds = JSON.parse(questionKey) as string[];
     setDrafts((prev) => {
       const next: Record<string, QuestionDraft> = {};
@@ -131,6 +142,45 @@ export function QuestionQueueCard({
     void onSubmitAnswers(payload);
   };
 
+  if (collapsed) {
+    return (
+      <div
+        className="max-w-3xl mx-auto mb-2"
+        role="region"
+        aria-label="Agent questions"
+      >
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          aria-expanded={false}
+          title="Show agent questions"
+          className="w-full flex items-center justify-between gap-2 px-3.5 sm:px-4 py-2.5 min-h-11 rounded-2xl border border-violet-500/35 bg-zinc-900 hover:border-violet-400/55 hover:bg-zinc-900/95 shadow-lg shadow-black/25 transition text-left"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <span
+              className="h-2 w-2 rounded-full bg-violet-400 animate-pulse shrink-0"
+              aria-hidden="true"
+            />
+            <HelpCircle
+              className="h-3.5 w-3.5 text-violet-300 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="text-xs font-semibold text-zinc-100 truncate">
+              Agent needs your input
+            </span>
+            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
+              {answeredCount}/{questions.length} answered
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[0.6875rem] font-medium bg-violet-500/15 border border-violet-400/35 text-violet-200 shrink-0">
+            <ChevronUp className="h-3 w-3" aria-hidden="true" />
+            <span>Show</span>
+          </span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       className="max-w-3xl mx-auto mb-2 rounded-2xl border border-violet-500/35 bg-zinc-900 overflow-hidden shadow-lg shadow-black/25"
@@ -189,10 +239,23 @@ export function QuestionQueueCard({
           )}
           <button
             type="button"
+            onClick={() => setCollapsed(true)}
+            disabled={busy}
+            title="Hide questions to read chat"
+            aria-label="Hide questions"
+            aria-expanded={true}
+            className="touch-target inline-flex items-center gap-1 px-2 py-1 rounded-full text-[0.6875rem] text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-50"
+          >
+            <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            <span className="hidden sm:inline">Hide</span>
+          </button>
+          <button
+            type="button"
             onClick={() => void onDismiss()}
             disabled={busy}
             title="Dismiss questions"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
+            aria-label="Dismiss questions"
+            className="touch-target inline-flex items-center gap-1 px-2 py-1 rounded-full text-[0.6875rem] text-zinc-400 hover:text-rose-200 hover:bg-rose-500/15 transition disabled:opacity-50"
           >
             <X className="h-3 w-3" aria-hidden="true" />
             <span className="hidden sm:inline">Dismiss</span>
